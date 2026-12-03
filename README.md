@@ -1,0 +1,135 @@
+# 多分支交互式视频世界模型：双层存储 + 变长字节池 + 非线性 DAG 记忆管理
+
+> **先用一句话看懂你要干什么**：
+> 你只需要修改**一个文件**——[src/solver_template.py](src/solver_template.py) 里的 `MyNonlinearMemoryManager`。
+> 你的任务是当好“显存与内存大管家”：手里只有一张**容量很小的连续显存桌面（VRAM）**和一个**大文件柜（Host RAM）**，却要同时服务十几条会**分叉、回档、改历史、剪接拼贴**的时间线，而且在每次批量推理时，把每条时间线的记忆块完整摆上桌面供模型读取。
+> **你不需要先懂视频扩散模型**，可以完全把它当作一道硬核的“系统 + 算法 + 内存管理”综合题来做。
+
+---
+
+## 1. 大白话讲清这套系统到底在模拟什么
+
+### ① 什么是 `KVChunk`？为什么大小不一样？
+- 视频世界模型每推演 1 步，都会吐出一块历史记忆切片，叫做 **`KVChunk`**。
+- 为了生成下一步，模型必须回头看这条时间线**最近最多 `window_size` 块**记忆（叫做**活跃窗口**），更老的块会自动滑出窗口。
+- 在这个升级版里，每个 `KVChunk` 的字节数不再相同，而是在 **`1x ~ 16x` 之间剧烈波动**（比如 `fast` 模式下从 `4 KB` 到 `64 KB` 不等）。
+- **防作弊规则**：`KVChunk` 对外只给你看 `chunk.chunk_id`（编号）和 `chunk.nbytes`（字节数），真正的原始字节被锁在私有属性 `_payload` 里——**禁止你在 Python 里偷看或私存 `_payload`**，所有真实字节只能通过硬件模拟器 `self.hw` 存取。
+
+### ② 什么是“双层异构存储”？（桌面 vs 文件柜）
+框架通过 [src/hardware.py](src/hardware.py) 模拟了真实显卡的两级存储：
+- **VRAM（显存桌面）**：一段固定长度的一维连续字节数组 `[0, vram_capacity_bytes)`。**极快**（1000 GB/s），但**很小**——单条分支的活跃窗口肯定放得下，但所有活跃分支加起来是它的 **3 ~ 5 倍**，全摊在桌面上绝对放不下！
+- **Host RAM（主机内存文件柜）**：容量很大，通过整数句柄 `ram_handle` 存取。缺点是和桌面之间隔着一条 **PCIe 通道**（32 GB/s + 每次传输 15 us 固定启动延迟），搬数据很贵。
+
+你手里能操作真实字节的**全部 6 个物理动作**都在 `self.hw` 上：
+
+| 你可以调用的硬件动作 | 大白话含义 | 硬件怎么计费 |
+| :--- | :--- | :--- |
+| `hw.ingest_to_vram(chunk, vram_offset)` | 把刚生成的新块直接放到桌面的 `[vram_offset, vram_offset + nbytes)` 位置（越界抛 `VRAMOutOfBoundsError`） | 只计 HBM 写入耗时（不走 PCIe） |
+| `hw.ingest_to_ram(chunk) -> ram_handle` | 把刚生成的新块直接塞进文件柜，拿到一个提取句柄 `ram_handle` | 计入 **PCIe D2H 流量与延迟** + Host RAM 占用 |
+| `hw.pcie_d2h(vram_offset, nbytes) -> ram_handle` | 把桌面上某段字节抄一份存进文件柜，拿到新句柄 | 计入 **PCIe D2H 流量与延迟** + Host RAM 占用 |
+| `hw.pcie_h2d(ram_handle, vram_offset)` | 把文件柜里的某块数据搬回桌面的 `vram_offset` 处 | 计入 **PCIe H2D 流量与延迟** |
+| `hw.ram_free(ram_handle)` | 把文件柜里不再需要的块扔掉，释放 Host RAM 占用 | 立即扣减当前 RAM 字节数 |
+| `hw.vram_memmove(src_offset, dst_offset, nbytes)` | 把桌面上的一段字节挪到另一个偏移位置（区间重叠也能安全处理） | 计入 HBM 耗时 + **VRAM 内部搬移字节（写放大）** |
+
+> 另外还有一个 `hw.read_vram_raw(offset, nbytes)`，它仅供校验器验货和模型演示使用，求解器不需要调它。
+
+### ③ 什么是“非线性 DAG 时间线”？
+相比普通的“分叉 + 回档”，升级版支持了更自由的时间线编辑操作：
+- `fork`：把一条时间线克隆出一条平行分支；
+- `rollback`：让分支退回到窗口内早先的某一步；
+- `prune`：销毁不再需要的分支；
+- **`patch_chunk`（局部改写历史）**：直接替换某条分支窗口里历史第 `step_idx` 步的记忆块，而且**新块可以比旧块大很多或小很多**（比如把 4 KB 替换成 64 KB）；
+- **`splice`（跨分支/自剪接）**：像视频剪辑一样，把源分支 `src` 窗口里 `[start_step, end_step)` 这一段“复制粘贴”接到目标分支 `dst` 末尾——**甚至允许 `dst == src`（把自己的某段历史接到自己尾巴上）**；
+- **`execute_batch(branch_ids, consumer_fn)`（批量上桌消费）**：外部一次给你一批活跃分支 `branch_ids`。**按什么顺序处理全由你说了算！** 每当你把某条分支 `bid` 的整个活跃窗口都摆到了 VRAM 桌面上，就调用一次 `consumer_fn(bid, slices)`（`slices` 是每一块在桌面上的 `VRAMSlice(offset, nbytes)` 列表），校验器会**当场从物理 VRAM 字节数组里读数据验货**。直到 `branch_ids` 里每条分支都恰好被消费 1 次。
+
+---
+
+## 2. 手把手走一遍：8 步完整操作示例
+
+假设 `window_size = 4`（每条分支最多保留最近 4 步），下面演示每个接口调用后，各分支的活跃窗口应该变成什么样（括号里是块大小）：
+
+| 步骤与调用 | 含义 | 各活跃分支的逻辑窗口内容（按时间顺序） | 各分支当前 `step` |
+| :--- | :--- | :--- | :--- |
+| 1. `b0 = init_root(C0(4K))` | 创建初始时间线 | `b0: [C0(4K)]` | `b0: 0` |
+| 2. `append_chunk(b0, C1(8K))`<br>`append_chunk(b0, C2(16K))` | `b0` 往前走 2 步 | `b0: [C0(4K), C1(8K), C2(16K)]` | `b0: 2` |
+| 3. `b1 = fork(b0)` | 从 `b0` 分叉出 `b1` | `b0: [C0, C1, C2]`<br>`b1: [C0, C1, C2]` | `b0: 2`, `b1: 2` |
+| 4. `patch_chunk(b1, step_idx=1, P1(32K))` | 把 `b1` 的第 1 步从 8K 改写成 32K（**`b0` 不受影响！**） | `b0: [C0(4K), C1(8K), C2(16K)]`<br>`b1: [C0(4K), P1(32K), C2(16K)]` | `b0: 2`, `b1: 2` |
+| 5. `splice(dst=b0, src=b1, start_step=1, end_step=3)` | 把 `b1` 的步 `[1, 3)`（即 `P1, C2`）接到 `b0` 末尾；`b0` 长度变 5，超 `window_size=4`，挤掉最老的 `C0` | `b0: [C1, C2, P1, C2]`（保留步 `1..4`）<br>`b1: [C0, P1, C2]`（保留步 `0..2`） | `b0: 4`, `b1: 2` |
+| 6. `splice(dst=b1, src=b1, start_step=0, end_step=2)` | **自剪接**：把 `b1` 自己的步 `[0, 2)`（即 `C0, P1`）接到自己末尾；长度变 5，挤掉最老的 `C0` | `b0: [C1, C2, P1, C2]`<br>`b1: [P1, C2, C0, P1]`（保留步 `1..4`） | `b0: 4`, `b1: 4` |
+| 7. `rollback(b0, target_step=2)` | `b0` 回退到步 `2`（保留到步 2 为止，丢弃步 `3, 4`） | `b0: [C1, C2]`（保留步 `1..2`）<br>`b1: [P1, C2, C0, P1]` | `b0: 2`, `b1: 4` |
+| 8. `execute_batch([b0, b1], consumer_fn)` | 你可先消费 `b1` 再消费 `b0`，或先 `b0` 再 `b1`；每次调 `consumer_fn(bid, slices)` 时，该分支所有块必须完整躺在 VRAM 里 | 校验器从 `hw.read_vram_raw(s.offset, s.nbytes)` 逐块验货，全对即通过 | 不变 |
+
+> **6 条硬性边界规则（写代码前务必记牢）**：
+> 1. **零 OOM 保证**：只要任意单条分支自身的活跃窗口总字节数 `<= hw.vram_capacity_bytes`，就**绝不允许 OOM**（即使所有分支合起来是 VRAM 的 5 倍）。
+> 2. **保留步数区间**：分支当前保留的逻辑步数是 `[earliest_step, current_step]`，其中 `earliest_step = current_step - len(window) + 1`。
+> 3. **越界报错**：访问不存在/已剪枝的分支抛 `KeyError`；`rollback` 的 `target_step`、`patch_chunk` 的 `step_idx`、`splice` 的 `[start_step, end_step)` 超出保留区间时抛 `ValueError`。
+> 4. **严格写隔离**：哪怕一条分支自剪接后窗口里出现了两份相同内容（如上面第 6 步 `b1` 里的两个 `P1`），后续对其中一个位置调用 `patch_chunk` 时，绝不能连带改掉另一个位置或其它分支。
+> 5. **`execute_batch` 精确消费**：传入 `branch_ids` 里的每条分支必须恰好调用 `consumer_fn` 一次（不漏、不重）；你可以自由重排调用顺序。
+> 6. **资源回收**：所有活跃分支都 `prune` 掉之后，Host RAM 占用必须归零（`current_ram_bytes == 0` 且 `live_ram_handles == 0`）。
+
+---
+
+## 3. 朴素基线是怎么跑的？你要打败什么成绩？
+
+框架自带的朴素基线（[src/baseline_naive.py](src/baseline_naive.py)）采用最笨但 100% 正确的做法：
+- 完全不复用 VRAM，所有块全放 Host RAM；每次 `fork` / `splice` 都把源数据逐块搬上 VRAM 再拷回新 RAM 句柄做独立深拷贝；每次 `execute_batch` 来时，按原顺序把每条分支从 VRAM 偏移 0 开始全部重新搬上桌面、消费完就直接覆盖给下一条分支。
+
+下面是朴素基线在 `fast` 规模 4 套对抗性压测上的成绩（你的目标就是**全部 PASS 且大幅碾压这些数字**）：
+
+| 压测场景 | 考什么难点 | VRAM / 唯一工作集 | 基线 PCIe 总搬运量 | 基线模拟硬件耗时 | 基线 Host RAM 峰值 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `fanout_thrash` | 高频 4 路分叉 + 多轮批处理（换页与批内调度） | 0.70 / 2.78 MB (3.97x) | **132.23 MB** | **97.32 ms** | **6.79 MB** |
+| `fragmentation_torture` | 1x/16x 大小块交替 + 交错剪枝 + 变长 `patch`（碎片考验） | 0.92 / 3.27 MB (3.55x) | **141.72 MB** | **72.11 ms** | **6.32 MB** |
+| `dag_splice_chaos` | 高频跨分支/自剪接 `splice` + `patch` + `rollback`（DAG 隔离） | 0.77 / 2.94 MB (3.82x) | **130.69 MB** | **70.28 ms** | **8.06 MB** |
+| `nightmare_combo` | 仅 30% 工作集大小的紧凑 VRAM + 全操作混合突发 | 0.61 / 2.02 MB (3.31x) | **119.20 MB** | **72.74 ms** | **6.03 MB** |
+
+评测脚本还会重点衡量另外两项指标：
+- **CPU 调度总耗时（ms）**：衡量你的算法在 Python/CPU 侧本身的开销（已自动扣除校验器哈希耗时）；
+- **VRAM 写放大系数（`vram_internal_copy_bytes / total_ingested_bytes`）**：衡量你为了整理桌面碎片调用 `vram_memmove` 搬运了多少额外字节。
+
+---
+
+## 4. 目录结构速览
+
+你**唯一需要动笔写解法的文件**是 [src/solver_template.py](src/solver_template.py)：
+
+```text
+nonlinear_wm_memory/
+├── README.md                    # 本项目说明（硬件模型、接口示例、基线成绩）
+├── TODO.md                      # 手把手分阶段行动清单与单测排错表
+├── src/
+│   ├── hardware.py              # [必读] 双层硬件模拟器与 6 个物理原语
+│   ├── interfaces.py            # [必读] VRAMSlice、KVChunk、BaseWindowManager 契约
+│   ├── baseline_naive.py        # [参考] 150 行朴素基线实现（看懂它就懂接口怎么用）
+│   ├── solver_template.py       # [你要写的地方] MyNonlinearMemoryManager
+│   ├── workloads.py             # 4 套对抗性压测生成器（fast / heavy 两档）
+│   ├── verifier.py              # DAG 真值 Oracle + 物理显存 BLAKE2b 逐字节校验
+│   ├── benchmark.py             # 一键跑分、对比基线削减比并出图
+│   └── video_model_hook.py      # 真实视频模型 KV Cache 接入骨架与虚拟演示
+├── tests/
+│   ├── conftest.py              # 支持 pytest --solver naive|custom
+│   └── test_framework.py        # 全套契约、隔离、越界、回收、压测单测
+└── results/                     # 自动生成的 benchmark_summary.md 与对比图
+```
+
+---
+
+## 5. 常用命令速查
+
+```bash
+# 1. 跑朴素基线单元测试（确认环境正常）
+nonlinear_wm_memory/.venv/bin/pytest -v nonlinear_wm_memory/tests/test_framework.py
+
+# 2. 跑你的 MyNonlinearMemoryManager 单元测试（写完立刻跑这个！）
+nonlinear_wm_memory/.venv/bin/pytest -v --solver custom nonlinear_wm_memory/tests/test_framework.py
+
+# 3. 跑基准评测（fast 规模：几秒出结果，适合日常迭代）
+nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver naive --scale fast
+nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver custom --scale fast
+
+# 4. 跑重型压测（heavy 规模：大流量长序列验收）
+nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver custom --scale heavy
+
+# 5. 运行本地虚拟视频模型多分支推演演示
+nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/video_model_hook.py
+```
