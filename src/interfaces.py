@@ -84,30 +84,28 @@ class KVChunk:
 class BaseWindowManager(ABC):
     """Abstract interface for two-tier heterogeneous nonlinear DAG window memory managers.
 
+    Formal state model & invariants:
+        - Let ``W = self.window_size`` (``W >= 1``). At any point, the manager maintains
+          a set of live branch IDs ``B``, where each branch ``b in B`` has logical state
+          ``S(b) = (seq_b, t_b)``:
+            * ``seq_b = [c_0, c_1, ..., c_{L-1}]`` is an ordered sequence of ``KVChunk``
+              payloads with ``1 <= L <= W``.
+            * ``t_b >= 0`` is the current logical step of branch ``b``.
+            * The retained logical step interval is ``[e_b, t_b]``, where
+              ``e_b = t_b - L + 1``; element ``seq_b[k]`` corresponds to logical step
+              ``e_b + k`` (for ``0 <= k < L``).
+        - Zero-OOM invariant:
+            * As long as ``sum(c.nbytes for c in seq_b) <= hw.vram_capacity_bytes`` holds
+              for every ``b in B``, no operation may fail with OOM.
+        - Cross-branch isolation invariant:
+            * Every mutating operation on ``b`` (or ``dst``) affects only the target
+              branch's logical state ``S(b)``; for all ``b' in B - {b}``, ``S(b')``
+              must remain identical.
+
     Contract overview:
-        - Physical memory is managed exclusively through ``self.hw`` (``HardwareSimulator``),
-          comprising a fixed-size byte-addressed VRAM buffer and a Host RAM block pool.
-        - Zero-OOM guarantee: as long as every single branch's own active window total
-          byte size does not exceed ``hw.vram_capacity_bytes``, no operation may OOM.
-        - Step indexing:
-            * ``init_root(initial_chunk)`` creates a root branch at logical step ``0``
-              (window length = 1).
-            * ``append_chunk(branch_id, chunk)`` appends one chunk and increments
-              ``current_step`` by 1; if window length exceeds ``window_size``, the oldest
-              chunk is evicted from the branch's active window.
-            * Retained logical steps for a branch are
-              ``[earliest_step, current_step]`` where
-              ``earliest_step = current_step - window_len + 1``.
-        - Nonlinear mutations & write isolation:
-            * ``fork``, ``rollback``, ``patch_chunk``, ``splice`` (including self-splice
-              where ``dst_branch_id == src_branch_id``), and ``prune`` must preserve
-              strict cross-branch isolation: mutating or pruning one branch must never
-              corrupt any other live branch.
-        - Batch execution:
-            * ``execute_batch(branch_ids, consumer_fn)`` must ensure that for every
-              ``bid`` in ``branch_ids`` (in any solver-chosen order), its full active
-              window is simultaneously resident and valid in physical VRAM when invoking
-              ``consumer_fn(bid, slices)`` exactly once.
+        - Physical memory is managed exclusively through ``self.hw`` (``HardwareSimulator``).
+        - ``KVChunk.data`` / ``_payload`` is immutable; solvers must never store or read
+          ``_payload`` outside ``self.hw``.
     """
 
     def __init__(self, hw: HardwareSimulator, window_size: int) -> None:
@@ -118,30 +116,51 @@ class BaseWindowManager(ABC):
 
     @abstractmethod
     def init_root(self, initial_chunk: KVChunk) -> int:
-        """Create the initial branch at step 0 with `initial_chunk` and return its `branch_id`."""
+        """Allocate a new branch ``b not in B`` with ``S(b) = ([initial_chunk], 0)`` and return ``b``."""
 
     @abstractmethod
     def append_chunk(self, branch_id: int, chunk: KVChunk) -> None:
-        """Advance `branch_id` by one step with `chunk`, enforcing `window_size`."""
+        """Append ``chunk`` to ``branch_id``.
+
+        Precondition: ``branch_id in B`` (else raise ``KeyError``).
+        Transition: ``seq' = (seq + [chunk])[-W:]``, ``t' = t + 1``.
+        """
 
     @abstractmethod
     def fork(self, src_branch_id: int) -> int:
-        """Create an independent branch from the current state of `src_branch_id` and return its `branch_id`."""
+        """Fork an independent branch ``b_new not in B`` from ``src_branch_id``.
+
+        Precondition: ``src_branch_id in B`` (else raise ``KeyError``).
+        Transition: ``B' = B U {b_new}``, ``S(b_new) = (list(seq_src), t_src)``.
+        """
 
     @abstractmethod
     def prune(self, branch_id: int) -> None:
-        """Destroy `branch_id` and reclaim any storage no longer needed."""
+        """Destroy ``branch_id`` and reclaim any storage no longer referenced by ``B - {branch_id}``.
+
+        Precondition: ``branch_id in B`` (else raise ``KeyError``).
+        Transition: ``B' = B - {branch_id}``.
+        """
 
     @abstractmethod
     def rollback(self, branch_id: int, target_step: int) -> None:
-        """Revert `branch_id` to `target_step` (inclusive) within its retained window."""
+        """Revert ``branch_id`` to retained logical step ``target_step`` (inclusive).
+
+        Preconditions:
+            - ``branch_id in B`` (else raise ``KeyError``).
+            - ``e_b <= target_step <= t_b`` (else raise ``ValueError``).
+        Transition: ``seq' = seq[: target_step - e_b + 1]``, ``t' = target_step``.
+        """
 
     @abstractmethod
     def patch_chunk(self, branch_id: int, step_idx: int, new_chunk: KVChunk) -> None:
-        """Replace the chunk at retained logical step `step_idx` of `branch_id` with `new_chunk`.
+        """Replace the chunk at retained logical step ``step_idx`` of ``branch_id`` with ``new_chunk``.
 
-        `new_chunk.nbytes` may be larger than, equal to, or smaller than the previous chunk.
-        Must not affect any other live branch.
+        Preconditions:
+            - ``branch_id in B`` (else raise ``KeyError``).
+            - ``e_b <= step_idx <= t_b`` (else raise ``ValueError``).
+        Transition: ``seq'[step_idx - e_b] = new_chunk`` (``t' = t_b`` unchanged), where
+        ``new_chunk.nbytes`` may be larger than, equal to, or smaller than the prior chunk.
         """
 
     @abstractmethod
@@ -152,10 +171,14 @@ class BaseWindowManager(ABC):
         start_step: int,
         end_step: int,
     ) -> None:
-        """Append the retained slice `[start_step, end_step)` of `src_branch_id` onto `dst_branch_id`.
+        """Append the retained slice ``[start_step, end_step)`` of ``src_branch_id`` onto ``dst_branch_id``.
 
-        Must support both cross-branch splicing and self-splicing (`dst_branch_id == src_branch_id`).
-        Advances `dst_branch_id`'s `current_step` by `end_step - start_step` and enforces `window_size`.
+        Preconditions:
+            - ``dst_branch_id in B`` and ``src_branch_id in B`` (else raise ``KeyError``).
+            - ``e_src <= start_step <= end_step <= t_src + 1`` (else raise ``ValueError``).
+        Transition (evaluated atomically on pre-state, supporting ``dst_branch_id == src_branch_id``):
+            Let ``seg = seq_src[start_step - e_src : end_step - e_src]`` and ``k = len(seg)``.
+            ``seq_dst' = (seq_dst + seg)[-W:]``, ``t_dst' = t_dst + k``.
         """
 
     @abstractmethod
@@ -164,11 +187,12 @@ class BaseWindowManager(ABC):
         branch_ids: list[int],
         consumer_fn: Callable[[int, list[VRAMSlice]], None],
     ) -> None:
-        """Materialize each branch in `branch_ids` into physical VRAM and invoke `consumer_fn(bid, slices)`.
+        """Materialize each branch in ``branch_ids`` into physical VRAM and invoke ``consumer_fn(bid, slices)``.
 
-        The solver may choose any execution order over `branch_ids`, provided every
-        branch is consumed exactly once while all of its active window slices hold
-        valid bytes in VRAM.
+        Precondition: every ``bid in branch_ids`` belongs to ``B`` (else raise ``KeyError``).
+        Postcondition: ``consumer_fn`` is invoked once per ``bid in branch_ids`` (in any
+        solver-chosen permutation) while ``hw.read_vram_raw(s.offset, s.nbytes)`` for
+        ``s in slices`` equals the exact byte sequence of ``seq_bid``.
         """
 
     @abstractmethod

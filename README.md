@@ -69,6 +69,31 @@
 
 ---
 
+## 2.5 时间线编辑操作的形式化语义规范（Formal Specification）
+
+设全局滑窗上限为 $W = \text{window\_size} \ge 1$，VRAM 容量为 $C_{\text{vram}}$。在任意时刻，系统状态由活跃分支集合 $B$ 及每条分支 $b \in B$ 的逻辑状态 $S(b) = (\text{seq}_b, t_b)$ 构成：
+
+- $\text{seq}_b = \langle c_0, c_1, \dots, c_{L-1} \rangle$ 为按时间顺序排列的 `KVChunk` 序列，满足 $1 \le L \le W$；
+- $t_b \in \mathbb{Z}_{\ge 0}$ 为分支 $b$ 当前的逻辑步数；
+- 定义分支 $b$ 的**保留步数区间**为 $[e_b, t_b]$，其中最早保留步数 $e_b = t_b - L + 1$；序列第 $k$ 个元素 $\text{seq}_b[k]$（$0 \le k < L$）唯一对应逻辑步数 $e_b + k$。
+
+下表给出所有操作的前置条件、状态转移函数与不变量（其中 $\text{tail}_W(X)$ 表示仅保留序列 $X$ 末尾最多 $W$ 个元素）：
+
+| 操作 | 前置条件（越界异常） | 状态转移语义 | 关键不变量 / 隔离保证 |
+| :--- | :--- | :--- | :--- |
+| `init_root(c)` | — | 分配新句柄 $b \notin B$，$B' = B \cup \{b\}$，$S'(b) = (\langle c \rangle, 0)$，返回 $b$ | $\forall b' \in B,\ S'(b') = S(b')$ |
+| `append_chunk(b, c)` | $b \in B$（否则 `KeyError`） | $\text{seq}'_b = \text{tail}_W(\text{seq}_b \mathbin{\Vert} \langle c \rangle)$，$t'_b = t_b + 1$ | $\forall b' \neq b,\ S'(b') = S(b')$ |
+| `fork(b_src)` | $b_{\text{src}} \in B$（否则 `KeyError`） | 分配新句柄 $b_{\text{new}} \notin B$，$B' = B \cup \{b_{\text{new}}\}$，$S'(b_{\text{new}}) = (\text{seq}_{b_{\text{src}}}, t_{b_{\text{src}}})$ | 后续对 $b_{\text{new}}$ 或 $b_{\text{src}}$ 的任意写/删互不影响 |
+| `prune(b)` | $b \in B$（否则 `KeyError`） | $B' = B \setminus \{b\}$ | 释放不再被 $B'$ 任意元素引用的存储资源；$B'=\emptyset$ 时 RAM 占用归零 |
+| `rollback(b, t*)` | $b \in B$（`KeyError`）；<br>$e_b \le t^* \le t_b$（否则 `ValueError`） | $\text{seq}'_b = \text{seq}_b[0 : t^* - e_b + 1]$，$t'_b = t^*$ | 丢弃 $(t^*, t_b]$ 区间状态；$\forall b' \neq b,\ S'(b') = S(b')$ |
+| `patch_chunk(b, i, c_new)` | $b \in B$（`KeyError`）；<br>$e_b \le i \le t_b$（否则 `ValueError`） | $\text{seq}'_b[i - e_b] \leftarrow c_{\text{new}}$，$t'_b = t_b$（其余位置不变） | `c_new.nbytes` 可大于、等于或小于原块；仅改写该逻辑槽位，不污染同分支重复引用及其他分支 |
+| `splice(b_dst, b_src, s, e)` | $b_{\text{dst}}, b_{\text{src}} \in B$（`KeyError`）；<br>$e_{\text{src}} \le s \le e \le t_{\text{src}} + 1$（否则 `ValueError`） | 在**操作前状态**上截取 $\text{seg} = \text{seq}_{b_{\text{src}}}[s - e_{\text{src}} : e - e_{\text{src}}]$，令 $k = |\text{seg}|$；<br>$\text{seq}'_{b_{\text{dst}}} = \text{tail}_W(\text{seq}_{b_{\text{dst}}} \mathbin{\Vert} \text{seg})$，$t'_{b_{\text{dst}}} = t_{b_{\text{dst}}} + k$ | 原子求值原生支持自剪接（$b_{\text{dst}} = b_{\text{src}}$）；仅改变 $S(b_{\text{dst}})$，后续局部改写互不串味 |
+| `execute_batch(Q, fn)` | $\forall b \in Q,\ b \in B$（`KeyError`） | 存在 $Q$ 的某个排列 $\pi$，按 $\pi$ 依次对每个 $b \in Q$ 给出切片列表 $\text{slices}_b = [\text{VRAMSlice}(o_j, n_j)]_{j=0}^{L_b-1}$ 并调用 `fn(b, slices_b)` | 调用 `fn` 瞬间必须满足 $\forall j,\ \text{VRAM}[o_j : o_j + n_j] = \text{seq}_b[j].\text{\_payload}$ |
+
+- **全局零 OOM 不变量**：若 $\forall b \in B,\ \sum_{c \in \text{seq}_b} c.\text{nbytes} \le C_{\text{vram}}$，则上述任意操作序列均不得因 VRAM 或调度空间不足而失败。
+
+---
+
 ## 3. 朴素基线是怎么跑的？你要打败什么成绩？
 
 框架自带的朴素基线（[src/baseline_naive.py](src/baseline_naive.py)）采用最笨但 100% 正确的做法：
