@@ -186,8 +186,8 @@ def _write_summary_markdown(
         "",
         "## 1. Hardware Traffic, Timing & Memory Efficiency",
         "",
-        "| Workload | Status | VRAM Cap / Unique WS (MB) | PCIe H2D / D2H / Total (MB) | PCIe Reduction | Sim HW Time (ms) | CPU Sched (ms) | VRAM Write Amp | Peak RAM (MB) | RAM Compression |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| Workload | Status | VRAM Cap / Unique WS (MB) | PCIe H2D / D2H / Total (MB) | PCIe Reduction | Sim HW (ms) | CPU Sched (ms) | E2E Total (ms) | VRAM Write Amp | Peak RAM (MB) | RAM Compression |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
 
     for r, b, w in zip(results, baseline_results, workloads):
@@ -198,7 +198,7 @@ def _write_summary_markdown(
             f"{_mb(w.vram_capacity_bytes):.2f} / {_mb(w.peak_unique_working_set_bytes):.2f} | "
             f"{_mb(r.pcie_h2d_bytes):.2f} / {_mb(r.pcie_d2h_bytes):.2f} / {_mb(r.pcie_total_bytes):.2f} | "
             f"{pcie_red} | {r.simulated_hw_time_ms:.2f} | {r.cpu_schedule_time_ms:.2f} | "
-            f"{r.vram_write_amplification:.3f} | {_mb(r.peak_ram_bytes):.2f} | {ram_comp} |"
+            f"{r.e2e_total_time_ms:.2f} | {r.vram_write_amplification:.3f} | {_mb(r.peak_ram_bytes):.2f} | {ram_comp} |"
         )
 
     lines.extend(
@@ -289,7 +289,7 @@ def main() -> None:
             f"  [{status}] {w.name:<22} | ops={res.completed_ops}/{res.total_ops} | "
             f"VRAM={_mb(w.vram_capacity_bytes):.2f}MB (WS={_mb(w.peak_unique_working_set_bytes):.2f}MB) | "
             f"PCIe={_mb(res.pcie_total_bytes):.2f}MB | HW={res.simulated_hw_time_ms:.2f}ms | "
-            f"CPU={res.cpu_schedule_time_ms:.2f}ms | PeakRAM={_mb(res.peak_ram_bytes):.2f}MB"
+            f"CPU={res.cpu_schedule_time_ms:.2f}ms | E2E={res.e2e_total_time_ms:.2f}ms | PeakRAM={_mb(res.peak_ram_bytes):.2f}MB"
         )
         if res.error_message:
             print(f"         -> {res.error_message}")

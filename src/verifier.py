@@ -138,6 +138,7 @@ class WorkloadRunResult:
     vram_write_amplification: float = 0.0
     simulated_hw_time_ms: float = 0.0
     cpu_schedule_time_ms: float = 0.0
+    e2e_total_time_ms: float = 0.0
     peak_ram_bytes: int = 0
     final_ram_bytes: int = 0
     latencies_us: dict[str, list[float]] = field(
@@ -257,6 +258,7 @@ def _finalize_hw_metrics(
     )
     result.simulated_hw_time_ms = float(stats["simulated_hw_time_us"]) / 1000.0
     result.cpu_schedule_time_ms = total_cpu_s * 1000.0
+    result.e2e_total_time_ms = result.simulated_hw_time_ms + result.cpu_schedule_time_ms
     result.peak_ram_bytes = int(stats["peak_ram_bytes"])
     result.final_ram_bytes = int(stats["current_ram_bytes"])
     return result
@@ -266,6 +268,7 @@ def run_workload_with_verification(
     manager: BaseWindowManager,
     hw: HardwareSimulator,
     workload: WorkloadSpec,
+    max_op_cpu_ms: float = 2000.0,
 ) -> WorkloadRunResult:
     """Execute `workload` on `manager` + `hw` with full Oracle VRAM verification and telemetry."""
     oracle = GroundTruthOracle(window_size=workload.window_size)
@@ -283,6 +286,7 @@ def run_workload_with_verification(
     total_cpu_s = 0.0
 
     for step_idx, op in enumerate(workload.ops):
+        prev_cpu_s = total_cpu_s
         try:
             if op.op_type == "init_root":
                 assert op.chunk_id is not None and op.nbytes is not None
@@ -381,6 +385,15 @@ def run_workload_with_verification(
         except Exception as exc:
             result.completed_ops = step_idx
             result.error_message = f"Step {step_idx} ({op.op_type}) raised {type(exc).__name__}: {exc}"
+            return _finalize_hw_metrics(result, hw, total_cpu_s)
+
+        op_cpu_ms = (total_cpu_s - prev_cpu_s) * 1000.0 if "prev_cpu_s" in locals() else 0.0
+        if max_op_cpu_ms > 0 and op_cpu_ms > max_op_cpu_ms:
+            result.completed_ops = step_idx + 1
+            result.error_message = (
+                f"Step {step_idx} ({op.op_type}) exceeded CPU timeout: "
+                f"{op_cpu_ms:.1f}ms > {max_op_cpu_ms:.1f}ms"
+            )
             return _finalize_hw_metrics(result, hw, total_cpu_s)
 
         result.completed_ops = step_idx + 1
