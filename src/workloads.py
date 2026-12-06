@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
+from pathlib import Path
 import random
 from typing import Literal, Optional
+import zlib
 
 Scale = Literal["fast", "heavy"]
+Split = Literal["train", "test"]
 OpType = Literal[
     "init_root",
     "append",
@@ -55,6 +59,8 @@ class WorkloadSpec:
     peak_unique_working_set_bytes: int
     peak_naive_working_set_bytes: int
     ops: list[WorkloadOp]
+    split: Split = "train"
+    chunk_seed_salt: int = 0
 
 
 @dataclass
@@ -552,11 +558,83 @@ def generate_nightmare_combo(scale: Scale = "fast", seed: int = 303) -> Workload
     )
 
 
-def get_all_workloads(scale: Scale = "fast", seed_offset: int = 0) -> list[WorkloadSpec]:
-    """Return all 4 deterministic adversarial benchmark workloads at the given scale."""
+_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+_BUNDLE_MAGIC = b"NWM1"
+_BUNDLE_MASK = b"NWM_BLIND_EVAL_DO_NOT_INSPECT"
+
+
+def get_train_workloads(scale: Scale = "fast", seed_offset: int = 0) -> list[WorkloadSpec]:
+    """Return the 4 transparent training workloads (inspectable for data analysis & iteration)."""
     return [
         generate_fanout_thrash(scale=scale, seed=42 + seed_offset),
         generate_fragmentation_torture(scale=scale, seed=101 + seed_offset),
         generate_dag_splice_chaos(scale=scale, seed=202 + seed_offset),
         generate_nightmare_combo(scale=scale, seed=303 + seed_offset),
     ]
+
+
+def get_test_workloads(scale: Scale = "fast") -> list[WorkloadSpec]:
+    """Load the opaque blind test set bundle from `data/hidden_test_{scale}.bin`.
+
+    Intended strictly for final evaluation via `benchmark.py --split test`.
+    """
+    bundle_path = _DATA_DIR / f"hidden_test_{scale}.bin"
+    if not bundle_path.exists():
+        raise FileNotFoundError(f"Hidden test bundle not found: {bundle_path}")
+
+    raw_file = bundle_path.read_bytes()
+    if not raw_file.startswith(_BUNDLE_MAGIC):
+        raise ValueError(f"Corrupted hidden test bundle header: {bundle_path}")
+
+    masked = raw_file[len(_BUNDLE_MAGIC) :]
+    compressed = bytes(b ^ _BUNDLE_MASK[i % len(_BUNDLE_MASK)] for i, b in enumerate(masked))
+    payload = json.loads(zlib.decompress(compressed).decode("utf-8"))
+
+    specs: list[WorkloadSpec] = []
+    for item in payload["workloads"]:
+        ops = [
+            WorkloadOp(
+                op_type=row[0],
+                branch_handle=row[1],
+                new_branch_handle=row[2],
+                src_branch_handle=row[3],
+                chunk_id=row[4],
+                nbytes=row[5],
+                step_idx=row[6],
+                target_step=row[7],
+                start_step=row[8],
+                end_step=row[9],
+                batch_handles=tuple(row[10]) if row[10] is not None else None,
+            )
+            for row in item["ops"]
+        ]
+        specs.append(
+            WorkloadSpec(
+                name=item["name"],
+                scale=item["scale"],
+                split="test",
+                description=item["description"],
+                window_size=int(item["window_size"]),
+                vram_capacity_bytes=int(item["vram_capacity_bytes"]),
+                ram_capacity_bytes=int(item["ram_capacity_bytes"]),
+                max_single_branch_bytes=int(item["max_single_branch_bytes"]),
+                peak_unique_working_set_bytes=int(item["peak_unique_working_set_bytes"]),
+                peak_naive_working_set_bytes=int(item["peak_naive_working_set_bytes"]),
+                ops=ops,
+                chunk_seed_salt=int(item.get("chunk_seed_salt", 0)),
+            )
+        )
+    return specs
+
+
+def get_all_workloads(
+    scale: Scale = "fast",
+    split: Split = "train",
+    seed_offset: int = 0,
+) -> list[WorkloadSpec]:
+    """Return all deterministic benchmark workloads for the requested `split` (`train` or `test`)."""
+    if split == "train":
+        return get_train_workloads(scale=scale, seed_offset=seed_offset)
+    if split == "test":
+        return get_test_workloads(scale=scale)
+    raise ValueError(f"Unknown workload split: {split!r}")

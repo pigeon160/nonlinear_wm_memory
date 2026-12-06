@@ -1,4 +1,9 @@
-"""Benchmark runner and visualizer for two-tier variable-size nonlinear DAG memory managers."""
+"""Benchmark runner and visualizer for two-tier variable-size nonlinear DAG memory managers.
+
+Supports both:
+    - `--split train` (default): transparent training set with full diagnostics and curves.
+    - `--split test`: blind evaluation against opaque `data/hidden_test_{scale}.bin` bundles.
+"""
 
 from __future__ import annotations
 
@@ -6,7 +11,7 @@ import argparse
 from pathlib import Path
 import statistics
 import sys
-from typing import Literal
+from typing import Literal, Optional
 
 import matplotlib
 
@@ -23,7 +28,7 @@ from src.hardware import HardwareSimulator
 from src.interfaces import BaseWindowManager
 from src.solver_template import MyNonlinearMemoryManager
 from src.verifier import WorkloadRunResult, run_workload_with_verification
-from src.workloads import Scale, WorkloadSpec, get_all_workloads
+from src.workloads import Scale, Split, WorkloadSpec, get_all_workloads
 
 
 def _create_manager(
@@ -68,13 +73,10 @@ def _save_plots(
     baseline_results: list[WorkloadRunResult],
     solver: str,
     scale: str,
+    split: Split,
     results_dir: Path,
-) -> tuple[Path, Path]:
+) -> tuple[Path, Optional[Path]]:
     results_dir.mkdir(parents=True, exist_ok=True)
-    # Clean up legacy plot filename from v1 if present
-    legacy_plot = results_dir / "memory_curves.png"
-    if legacy_plot.exists():
-        legacy_plot.unlink()
 
     names = [r.workload_name for r in results]
     x = list(range(len(names)))
@@ -82,9 +84,15 @@ def _save_plots(
 
     # 1. Multi-metric Comparison Bar Chart
     fig, axes = plt.subplots(2, 2, figsize=(14, 9))
-    ax_pcie, ax_hw, ax_ram, ax_wa = axes.flatten()
+    ax_pcie, ax_e2e, ax_ram, ax_wa = axes.flatten()
 
-    def _bar_pair(ax: plt.Axes, base_vals: list[float], cur_vals: list[float], ylabel: str, title: str) -> None:
+    def _bar_pair(
+        ax: plt.Axes,
+        base_vals: list[float],
+        cur_vals: list[float],
+        ylabel: str,
+        title: str,
+    ) -> None:
         if solver == "custom":
             ax.bar([i - width / 2 for i in x], base_vals, width, label="Naive Baseline", color="#94a3b8")
             ax.bar([i + width / 2 for i in x], cur_vals, width, label="Custom Solver", color="#2563eb")
@@ -97,41 +105,46 @@ def _save_plots(
         ax.legend(fontsize=8)
         ax.grid(axis="y", linestyle="--", alpha=0.4)
 
+    tag = f"{solver}, {split}/{scale}"
     _bar_pair(
         ax_pcie,
         [_mb(b.pcie_total_bytes) for b in baseline_results],
         [_mb(r.pcie_total_bytes) for r in results],
         "Total PCIe Traffic (MB)",
-        f"Total PCIe H2D+D2H Traffic ({solver}, {scale})",
+        f"Total PCIe H2D+D2H Traffic ({tag})",
     )
     _bar_pair(
-        ax_hw,
-        [b.simulated_hw_time_ms for b in baseline_results],
-        [r.simulated_hw_time_ms for r in results],
-        "Simulated HW Time (ms)",
-        f"Simulated Hardware Stall Time ({solver}, {scale})",
+        ax_e2e,
+        [b.e2e_total_time_ms for b in baseline_results],
+        [r.e2e_total_time_ms for r in results],
+        "E2E Time: HW + CPU (ms)",
+        f"End-to-End Total Time ({tag})",
     )
     _bar_pair(
         ax_ram,
         [_mb(b.peak_ram_bytes) for b in baseline_results],
         [_mb(r.peak_ram_bytes) for r in results],
         "Peak Host RAM (MB)",
-        f"Peak Host RAM Usage ({solver}, {scale})",
+        f"Peak Host RAM Usage ({tag})",
     )
     _bar_pair(
         ax_wa,
         [b.vram_write_amplification for b in baseline_results],
         [r.vram_write_amplification for r in results],
         "Write Amplification (copy / ingest)",
-        f"VRAM Internal Write Amplification ({solver}, {scale})",
+        f"VRAM Internal Write Amplification ({tag})",
     )
 
     fig.tight_layout()
-    bar_path = results_dir / "benchmark_comparison.png"
+    bar_filename = "benchmark_comparison.png" if split == "train" else "test_comparison.png"
+    bar_path = results_dir / bar_filename
     fig.savefig(bar_path, dpi=150)
     plt.close(fig)
 
-    # 2. Cumulative PCIe Traffic & Host RAM Usage Trajectories
+    # 2. Per-step trajectories are ONLY plotted for the transparent training split
+    if split == "test":
+        return bar_path, None
+
     fig2, axes2 = plt.subplots(2, 2, figsize=(14, 9))
     for idx, (r, b) in enumerate(zip(results, baseline_results)):
         ax = axes2.flatten()[idx]
@@ -160,7 +173,7 @@ def _save_plots(
         h2, l2 = ax2.get_legend_handles_labels()
         ax.legend(h1 + h2, l1 + l2, loc="upper left", fontsize=7.5)
 
-    fig2.suptitle(f"PCIe Traffic & Host RAM Trajectories ({solver}, {scale})", fontsize=12)
+    fig2.suptitle(f"Training Split PCIe Traffic & Host RAM Trajectories ({tag})", fontsize=12)
     fig2.tight_layout()
     curve_path = results_dir / "traffic_and_ram_curves.png"
     fig2.savefig(curve_path, dpi=150)
@@ -175,31 +188,56 @@ def _write_summary_markdown(
     workloads: list[WorkloadSpec],
     solver: str,
     scale: str,
+    split: Split,
     results_dir: Path,
 ) -> Path:
     results_dir.mkdir(parents=True, exist_ok=True)
-    summary_path = results_dir / "benchmark_summary.md"
+    summary_path = results_dir / f"benchmark_summary_{split}.md"
     is_base = solver == "naive"
+    is_blind = split == "test"
 
     lines: list[str] = [
-        f"# Benchmark Summary (`solver={solver}`, `scale={scale}`)",
+        f"# Benchmark Summary (`solver={solver}`, `split={split}`, `scale={scale}`)",
         "",
         "## 1. Hardware Traffic, Timing & Memory Efficiency",
         "",
-        "| Workload | Status | VRAM Cap / Unique WS (MB) | PCIe H2D / D2H / Total (MB) | PCIe Reduction | Sim HW (ms) | CPU Sched (ms) | E2E Total (ms) | VRAM Write Amp | Peak RAM (MB) | RAM Compression |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
+
+    if is_blind:
+        lines.extend(
+            [
+                "> **Blind Evaluation Mode**: internal hidden test trace parameters (VRAM/working-set layout and step trajectories) are omitted.",
+                "",
+                "| Hidden Case | Status | PCIe H2D / D2H / Total (MB) | PCIe Reduction | Sim HW (ms) | CPU Sched (ms) | E2E Total (ms) | VRAM Write Amp | Peak RAM (MB) | RAM Compression |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "| Workload | Status | VRAM Cap / Unique WS (MB) | PCIe H2D / D2H / Total (MB) | PCIe Reduction | Sim HW (ms) | CPU Sched (ms) | E2E Total (ms) | VRAM Write Amp | Peak RAM (MB) | RAM Compression |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            ]
+        )
 
     for r, b, w in zip(results, baseline_results, workloads):
         pcie_red = _ratio_str(float(b.pcie_total_bytes), float(r.pcie_total_bytes), is_base)
         ram_comp = _ratio_str(float(b.peak_ram_bytes), float(r.peak_ram_bytes), is_base)
-        lines.append(
-            f"| `{r.workload_name}` | {'PASS' if r.passed else 'FAIL'} ({r.completed_ops}/{r.total_ops}) | "
-            f"{_mb(w.vram_capacity_bytes):.2f} / {_mb(w.peak_unique_working_set_bytes):.2f} | "
-            f"{_mb(r.pcie_h2d_bytes):.2f} / {_mb(r.pcie_d2h_bytes):.2f} / {_mb(r.pcie_total_bytes):.2f} | "
-            f"{pcie_red} | {r.simulated_hw_time_ms:.2f} | {r.cpu_schedule_time_ms:.2f} | "
-            f"{r.e2e_total_time_ms:.2f} | {r.vram_write_amplification:.3f} | {_mb(r.peak_ram_bytes):.2f} | {ram_comp} |"
-        )
+        if is_blind:
+            lines.append(
+                f"| `{r.workload_name}` | {'PASS' if r.passed else 'FAIL'} | "
+                f"{_mb(r.pcie_h2d_bytes):.2f} / {_mb(r.pcie_d2h_bytes):.2f} / {_mb(r.pcie_total_bytes):.2f} | "
+                f"{pcie_red} | {r.simulated_hw_time_ms:.2f} | {r.cpu_schedule_time_ms:.2f} | "
+                f"{r.e2e_total_time_ms:.2f} | {r.vram_write_amplification:.3f} | {_mb(r.peak_ram_bytes):.2f} | {ram_comp} |"
+            )
+        else:
+            lines.append(
+                f"| `{r.workload_name}` | {'PASS' if r.passed else 'FAIL'} ({r.completed_ops}/{r.total_ops}) | "
+                f"{_mb(w.vram_capacity_bytes):.2f} / {_mb(w.peak_unique_working_set_bytes):.2f} | "
+                f"{_mb(r.pcie_h2d_bytes):.2f} / {_mb(r.pcie_d2h_bytes):.2f} / {_mb(r.pcie_total_bytes):.2f} | "
+                f"{pcie_red} | {r.simulated_hw_time_ms:.2f} | {r.cpu_schedule_time_ms:.2f} | "
+                f"{r.e2e_total_time_ms:.2f} | {r.vram_write_amplification:.3f} | {_mb(r.peak_ram_bytes):.2f} | {ram_comp} |"
+            )
 
     lines.extend(
         [
@@ -225,18 +263,25 @@ def _write_summary_markdown(
         for name, msg in errors:
             lines.append(f"- **`{name}`**: {msg}")
 
-    lines.extend(
-        [
-            "",
-            "## 4. Generated Plots",
-            "",
-            "- `benchmark_comparison.png`: PCIe total traffic, simulated hardware stall time, peak Host RAM, and VRAM write amplification across workloads.",
-            "- `traffic_and_ram_curves.png`: Cumulative PCIe traffic and Host RAM trajectories over operation steps.",
-            "",
-        ]
-    )
+    lines.extend(["", "## 4. Generated Plots", ""])
+    if is_blind:
+        lines.append(
+            "- `test_comparison.png`: Blind test aggregate comparison across PCIe traffic, E2E time, peak Host RAM, and VRAM write amplification."
+        )
+    else:
+        lines.append(
+            "- `benchmark_comparison.png`: Training split comparison across PCIe traffic, E2E time, peak Host RAM, and VRAM write amplification."
+        )
+        lines.append(
+            "- `traffic_and_ram_curves.png`: Training split cumulative PCIe traffic and Host RAM trajectories over operation steps."
+        )
+    lines.append("")
 
-    summary_path.write_text("\n".join(lines), encoding="utf-8")
+    content = "\n".join(lines)
+    summary_path.write_text(content, encoding="utf-8")
+    if split == "train":
+        # Keep default results/benchmark_summary.md synced with the latest training run
+        (results_dir / "benchmark_summary.md").write_text(content, encoding="utf-8")
     return summary_path
 
 
@@ -251,6 +296,12 @@ def main() -> None:
         help="Which memory manager implementation to evaluate.",
     )
     parser.add_argument(
+        "--split",
+        choices=["train", "test"],
+        default="train",
+        help="Workload split: transparent 'train' (default) or blind 'test'.",
+    )
+    parser.add_argument(
         "--scale",
         choices=["fast", "heavy"],
         default="fast",
@@ -259,11 +310,12 @@ def main() -> None:
     args = parser.parse_args()
 
     scale: Scale = args.scale
-    workloads = get_all_workloads(scale=scale)
+    split: Split = args.split
+    workloads = get_all_workloads(scale=scale, split=split)
     results: list[WorkloadRunResult] = []
     baseline_results: list[WorkloadRunResult] = []
 
-    print(f"Running benchmark: solver={args.solver}, scale={scale}")
+    print(f"Running benchmark: solver={args.solver}, split={split}, scale={scale}")
     for w in workloads:
         hw = HardwareSimulator(
             vram_capacity_bytes=w.vram_capacity_bytes,
@@ -285,24 +337,36 @@ def main() -> None:
             baseline_results.append(base_res)
 
         status = "PASS" if res.passed else "FAIL"
-        print(
-            f"  [{status}] {w.name:<22} | ops={res.completed_ops}/{res.total_ops} | "
-            f"VRAM={_mb(w.vram_capacity_bytes):.2f}MB (WS={_mb(w.peak_unique_working_set_bytes):.2f}MB) | "
-            f"PCIe={_mb(res.pcie_total_bytes):.2f}MB | HW={res.simulated_hw_time_ms:.2f}ms | "
-            f"CPU={res.cpu_schedule_time_ms:.2f}ms | E2E={res.e2e_total_time_ms:.2f}ms | PeakRAM={_mb(res.peak_ram_bytes):.2f}MB"
-        )
+        if split == "test":
+            print(
+                f"  [{status}] {w.name:<22} | "
+                f"PCIe={_mb(res.pcie_total_bytes):.2f}MB | HW={res.simulated_hw_time_ms:.2f}ms | "
+                f"CPU={res.cpu_schedule_time_ms:.2f}ms | E2E={res.e2e_total_time_ms:.2f}ms | "
+                f"PeakRAM={_mb(res.peak_ram_bytes):.2f}MB"
+            )
+        else:
+            print(
+                f"  [{status}] {w.name:<22} | ops={res.completed_ops}/{res.total_ops} | "
+                f"VRAM={_mb(w.vram_capacity_bytes):.2f}MB (WS={_mb(w.peak_unique_working_set_bytes):.2f}MB) | "
+                f"PCIe={_mb(res.pcie_total_bytes):.2f}MB | HW={res.simulated_hw_time_ms:.2f}ms | "
+                f"CPU={res.cpu_schedule_time_ms:.2f}ms | E2E={res.e2e_total_time_ms:.2f}ms | "
+                f"PeakRAM={_mb(res.peak_ram_bytes):.2f}MB"
+            )
         if res.error_message:
             print(f"         -> {res.error_message}")
 
     results_dir = _PROJECT_ROOT / "results"
     summary_path = _write_summary_markdown(
-        results, baseline_results, workloads, args.solver, scale, results_dir
+        results, baseline_results, workloads, args.solver, scale, split, results_dir
     )
     bar_path, curve_path = _save_plots(
-        results, baseline_results, args.solver, scale, results_dir
+        results, baseline_results, args.solver, scale, split, results_dir
     )
     print(f"\nSaved summary: {summary_path}")
-    print(f"Saved plots:   {bar_path}, {curve_path}")
+    if curve_path is not None:
+        print(f"Saved plots:   {bar_path}, {curve_path}")
+    else:
+        print(f"Saved plot:    {bar_path}")
 
 
 if __name__ == "__main__":

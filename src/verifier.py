@@ -284,13 +284,20 @@ def run_workload_with_verification(
         peak_unique_working_set_bytes=workload.peak_unique_working_set_bytes,
     )
     total_cpu_s = 0.0
+    salt = workload.chunk_seed_salt
+
+    def _make_chunk(cid: int, nbytes: int) -> KVChunk:
+        if salt == 0:
+            return KVChunk.create(chunk_id=cid, nbytes=nbytes)
+        seed = ((cid + 1) * 0x9E3779B97F4A7C15 ^ nbytes ^ (salt * 0xBF58476D1CE4E5B9)) & 0xFFFFFFFFFFFFFFFF
+        return KVChunk.create(chunk_id=cid, nbytes=nbytes, seed=seed)
 
     for step_idx, op in enumerate(workload.ops):
         prev_cpu_s = total_cpu_s
         try:
             if op.op_type == "init_root":
                 assert op.chunk_id is not None and op.nbytes is not None
-                chunk = KVChunk.create(chunk_id=op.chunk_id, nbytes=op.nbytes)
+                chunk = _make_chunk(op.chunk_id, op.nbytes)
                 t0 = time.perf_counter()
                 bid = manager.init_root(chunk)
                 dt = time.perf_counter() - t0
@@ -301,7 +308,7 @@ def run_workload_with_verification(
             elif op.op_type == "append":
                 assert op.chunk_id is not None and op.nbytes is not None
                 bid = handle_to_branch_id[op.branch_handle]
-                chunk = KVChunk.create(chunk_id=op.chunk_id, nbytes=op.nbytes)
+                chunk = _make_chunk(op.chunk_id, op.nbytes)
                 t0 = time.perf_counter()
                 manager.append_chunk(bid, chunk)
                 dt = time.perf_counter() - t0
@@ -343,7 +350,7 @@ def run_workload_with_verification(
             elif op.op_type == "patch":
                 assert op.step_idx is not None and op.chunk_id is not None and op.nbytes is not None
                 bid = handle_to_branch_id[op.branch_handle]
-                chunk = KVChunk.create(chunk_id=op.chunk_id, nbytes=op.nbytes)
+                chunk = _make_chunk(op.chunk_id, op.nbytes)
                 t0 = time.perf_counter()
                 manager.patch_chunk(bid, op.step_idx, chunk)
                 dt = time.perf_counter() - t0

@@ -29,10 +29,11 @@ from src.interfaces import (
     VRAMSlice,
     compute_bytes_digest,
 )
+from src.inspect_train import analyze_train_workload
 from src.solver_template import MyNonlinearMemoryManager
 from src.verifier import run_workload_with_verification
 from src.video_model_hook import run_demo
-from src.workloads import get_all_workloads
+from src.workloads import get_all_workloads, get_test_workloads, get_train_workloads
 
 
 def _assert_batch_matches(
@@ -292,8 +293,9 @@ def test_tight_vram_zero_oom_batch_execution_and_reclamation(
 def test_all_adversarial_workloads_fast_scale(
     manager_factory: Callable[[HardwareSimulator, int], BaseWindowManager],
 ) -> None:
-    for w in get_all_workloads(scale="fast"):
+    for w in get_all_workloads(scale="fast", split="train"):
         # Verify workload invariants: single branch fits in VRAM, total unique WS > VRAM
+        assert w.split == "train"
         assert w.max_single_branch_bytes <= w.vram_capacity_bytes
         assert w.peak_unique_working_set_bytes > w.vram_capacity_bytes
 
@@ -304,6 +306,28 @@ def test_all_adversarial_workloads_fast_scale(
         mgr = manager_factory(hw, w.window_size)
         res = run_workload_with_verification(mgr, hw, w)
         assert res.passed, f"{w.name} failed: {res.error_message}"
+
+
+def test_train_inspector_and_hidden_test_split_separation() -> None:
+    train_specs = get_train_workloads(scale="fast")
+    assert len(train_specs) == 4
+    for w in train_specs:
+        profile = analyze_train_workload(w)
+        assert profile["name"] == w.name
+        assert profile["total_ops"] == len(w.ops)
+        assert profile["unique_oversubscription_x"] > 1.0
+
+    # Verify opaque hidden test bundles exist and respect zero-OOM invariants without exposing details
+    for scale in ("fast", "heavy"):
+        test_specs = get_test_workloads(scale=scale)
+        assert len(test_specs) == 4
+        train_names = {w.name for w in train_specs}
+        for tw in test_specs:
+            assert tw.split == "test"
+            assert tw.name not in train_names
+            assert tw.chunk_seed_salt != 0
+            assert tw.max_single_branch_bytes <= tw.vram_capacity_bytes
+            assert tw.peak_unique_working_set_bytes > tw.vram_capacity_bytes
 
 
 def test_solver_template_is_unimplemented(solver_name: str) -> None:

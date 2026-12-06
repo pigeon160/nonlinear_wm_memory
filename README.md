@@ -94,66 +94,100 @@
 
 ---
 
-## 3. 朴素基线是怎么跑的？你要打败什么成绩？
+## 3. 训练集与隐藏测试集机制（Train / Test Split）
+
+为了防止“对着固定随机种子硬凑参数”，框架将压测数据严格划分为**透明训练集（`train`）**与**盲测隐藏集（`test`）**：
+
+| 数据集 | 用途与可见性 | 包含内容 | 使用命令 |
+| :--- | :--- | :--- | :--- |
+| **训练集（`train`）** | **完全透明，鼓励深度分析**。你可以阅读 [src/workloads.py](src/workloads.py)，并用 [src/inspect_train.py](src/inspect_train.py) 统计块大小分布、分叉/剪接比例、工作集倍数等特征，据此迭代优化方案。 | `fanout_thrash`、`fragmentation_torture`、`dag_splice_chaos`、`nightmare_combo`（`fast` / `heavy`） | `src/inspect_train.py`<br>`src/benchmark.py --split train` |
+| **隐藏测试集（`test`）** | **黑盒盲测，不可查看**。以不透明二进制包存于 `data/hidden_test_fast.bin` 与 `data/hidden_test_heavy.bin`，包含未见过的窗口长度、块尺寸分布与混合对抗模式。评测时仅输出通过状态与汇总分数，不暴露内部 trace。 | 4 个匿名盲测用例 `hidden_eval_01 ~ 04`（`fast` / `heavy`） | `src/benchmark.py --split test` |
+
+> **学术诚信与盲测约定**：请勿反编译或解析 `data/hidden_test_*.bin`，也不要让任何 AI Agent 打开该文件；日常调优只在 `--split train` 上进行，方案定型后再用 `--split test` 检验泛化能力。
+
+### 朴素基线在训练集（`train / fast`）上的参照成绩
 
 框架自带的朴素基线（[src/baseline_naive.py](src/baseline_naive.py)）采用最笨但 100% 正确的做法：
 - 完全不复用 VRAM，所有块全放 Host RAM；每次 `fork` / `splice` 都把源数据逐块搬上 VRAM 再拷回新 RAM 句柄做独立深拷贝；每次 `execute_batch` 来时，按原顺序把每条分支从 VRAM 偏移 0 开始全部重新搬上桌面、消费完就直接覆盖给下一条分支。
 
-下面是朴素基线在 `fast` 规模 4 套对抗性压测上的成绩（你的目标就是**全部 PASS 且大幅碾压这些数字**）：
+下面是朴素基线在训练集 `fast` 规模 4 套对抗性压测上的成绩（你的目标就是**在 `train` 与 `test` 上全部 PASS 且大幅碾压这些数字**）：
 
-| 压测场景 | 考什么难点 | VRAM / 唯一工作集 | 基线 PCIe 总搬运量 | 基线模拟硬件耗时 | 基线 Host RAM 峰值 |
+| 压测场景（`train`） | 考什么难点 | VRAM / 唯一工作集 | 基线 PCIe 总搬运量 | 基线模拟硬件 / E2E 耗时 | 基线 Host RAM 峰值 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `fanout_thrash` | 高频 4 路分叉 + 多轮批处理（换页与批内调度） | 0.70 / 2.78 MB (3.97x) | **132.23 MB** | **97.32 ms** | **6.79 MB** |
-| `fragmentation_torture` | 1x/16x 大小块交替 + 交错剪枝 + 变长 `patch`（碎片考验） | 0.92 / 3.27 MB (3.55x) | **141.72 MB** | **72.11 ms** | **6.32 MB** |
-| `dag_splice_chaos` | 高频跨分支/自剪接 `splice` + `patch` + `rollback`（DAG 隔离） | 0.77 / 2.94 MB (3.82x) | **130.69 MB** | **70.28 ms** | **8.06 MB** |
-| `nightmare_combo` | 仅 30% 工作集大小的紧凑 VRAM + 全操作混合突发 | 0.61 / 2.02 MB (3.31x) | **119.20 MB** | **72.74 ms** | **6.03 MB** |
+| `fanout_thrash` | 高频 4 路分叉 + 多轮批处理（换页与批内调度） | 0.70 / 2.78 MB (3.97x) | **132.23 MB** | **97.32 / 117.54 ms** | **6.79 MB** |
+| `fragmentation_torture` | 1x/16x 大小块交替 + 交错剪枝 + 变长 `patch`（碎片考验） | 0.92 / 3.27 MB (3.55x) | **141.72 MB** | **72.11 / 87.68 ms** | **6.32 MB** |
+| `dag_splice_chaos` | 高频跨分支/自剪接 `splice` + `patch` + `rollback`（DAG 隔离） | 0.77 / 2.94 MB (3.82x) | **130.69 MB** | **70.28 / 88.04 ms** | **8.06 MB** |
+| `nightmare_combo` | 仅 30% 工作集大小的紧凑 VRAM + 全操作混合突发 | 0.61 / 2.02 MB (3.31x) | **119.20 MB** | **72.74 / 86.19 ms** | **6.03 MB** |
 
-评测脚本还会重点衡量另外两项指标：
-- **CPU 调度总耗时（ms）**：衡量你的算法在 Python/CPU 侧本身的开销（已自动扣除校验器哈希耗时）；
+评测脚本还会重点衡量：
+- **E2E 总耗时（`Sim HW + CPU Sched`）**：把 Python CPU 调度耗时与模拟硬件停顿合并作为核心端到端指标，且 `verifier.py` 设有单步 2000 ms 的 CPU 超时熔断；
 - **VRAM 写放大系数（`vram_internal_copy_bytes / total_ingested_bytes`）**：衡量你为了整理桌面碎片调用 `vram_memmove` 搬运了多少额外字节。
 
 ---
 
-## 4. 目录结构速览
+## 4. 如何用 AI Agent 辅助思考（防剧透模式）
+
+本题鼓励你借助 AI Agent 做**想法质询、训练集数据分析、边界反例构造与报错定位**，但**严禁 AI 替你构思算法、推荐数据结构或直接代写核心解题逻辑**。
+
+我们已经为你准备好了专用的防剧透提示词：[AI_ASSISTANT_PROMPT.md](AI_ASSISTANT_PROMPT.md)。
+
+**推荐协作流程**：
+1. 新开一个 AI 对话或 Coding Agent 会话，先将 [AI_ASSISTANT_PROMPT.md](AI_ASSISTANT_PROMPT.md) 中的完整提示词粘贴给 AI，等它确认进入“防剧透陪跑模式”；
+2. 让 AI 帮你运行 `src/inspect_train.py` 或写只读脚本分析**训练集**分布，由**你自己**总结洞察并提出第一版架构想法；
+3. 把你的想法讲给 AI，让它扮演“挑刺审稿人”，用最小反例（如自剪接、变长 `patch`、紧凑 VRAM 批处理）帮你找逻辑漏洞，而不是直接给答案；
+4. 自己拍板并实现 `src/solver_template.py`，遇到报错或性能瓶颈时让 AI 帮你解读测试日志与剖析指标；
+5. `train` 集调优满意后，跑 `--split test` 验收盲测泛化表现。
+
+---
+
+## 5. 目录结构速览
 
 你**唯一需要动笔写解法的文件**是 [src/solver_template.py](src/solver_template.py)：
 
 ```text
 nonlinear_wm_memory/
-├── README.md                    # 本项目说明（硬件模型、接口示例、基线成绩）
+├── README.md                    # 本项目说明（硬件模型、形式化规范、训练/测试集与 AI 协作指南）
 ├── TODO.md                      # 手把手分阶段行动清单与单测排错表
+├── AI_ASSISTANT_PROMPT.md       # [防剧透] 粘贴给 AI Agent 的陪跑提示词
+├── data/
+│   ├── hidden_test_fast.bin     # [盲测黑盒] 禁止查看或让 AI 解析
+│   └── hidden_test_heavy.bin    # [盲测黑盒] 禁止查看或让 AI 解析
 ├── src/
 │   ├── hardware.py              # [必读] 双层硬件模拟器与 6 个物理原语
-│   ├── interfaces.py            # [必读] VRAMSlice、KVChunk、BaseWindowManager 契约
+│   ├── interfaces.py            # [必读] VRAMSlice、KVChunk、BaseWindowManager 形式化契约
 │   ├── baseline_naive.py        # [参考] 150 行朴素基线实现（看懂它就懂接口怎么用）
 │   ├── solver_template.py       # [你要写的地方] MyNonlinearMemoryManager
-│   ├── workloads.py             # 4 套对抗性压测生成器（fast / heavy 两档）
-│   ├── verifier.py              # DAG 真值 Oracle + 物理显存 BLAKE2b 逐字节校验
-│   ├── benchmark.py             # 一键跑分、对比基线削减比并出图
+│   ├── workloads.py             # 训练集生成器 + 隐藏测试集加载器
+│   ├── inspect_train.py         # [分析工具] 训练集只读统计与 JSON 导出
+│   ├── verifier.py              # DAG 真值 Oracle + 物理显存 BLAKE2b 逐字节校验 + CPU 熔断
+│   ├── benchmark.py             # 一键跑分（--split train|test, --scale fast|heavy）并出图
 │   └── video_model_hook.py      # 真实视频模型 KV Cache 接入骨架与虚拟演示
 ├── tests/
 │   ├── conftest.py              # 支持 pytest --solver naive|custom
-│   └── test_framework.py        # 全套契约、隔离、越界、回收、压测单测
-└── results/                     # 自动生成的 benchmark_summary.md 与对比图
+│   └── test_framework.py        # 全套契约、隔离、越界、回收、训练集压测单测
+└── results/                     # 自动生成的 train/test 汇总报告与对比图
 ```
 
 ---
 
-## 5. 常用命令速查
+## 6. 常用命令速查
 
 ```bash
-# 1. 跑朴素基线单元测试（确认环境正常）
-nonlinear_wm_memory/.venv/bin/pytest -v nonlinear_wm_memory/tests/test_framework.py
+# 1. 分析训练集数据特征（可加 --dump-json results/train_profile.json 导出）
+nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/inspect_train.py --scale fast
 
-# 2. 跑你的 MyNonlinearMemoryManager 单元测试（写完立刻跑这个！）
+# 2. 跑单元测试（默认测朴素基线；写完自定义解法后加 --solver custom）
+nonlinear_wm_memory/.venv/bin/pytest -v nonlinear_wm_memory/tests/test_framework.py
 nonlinear_wm_memory/.venv/bin/pytest -v --solver custom nonlinear_wm_memory/tests/test_framework.py
 
-# 3. 跑基准评测（fast 规模：几秒出结果，适合日常迭代）
-nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver naive --scale fast
-nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver custom --scale fast
+# 3. 在训练集上迭代跑分（--split train，默认）
+nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver naive --split train --scale fast
+nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver custom --split train --scale fast
+nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver custom --split train --scale heavy
 
-# 4. 跑重型压测（heavy 规模：大流量长序列验收）
-nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver custom --scale heavy
+# 4. 方案定型后，在隐藏测试集上盲测验收（--split test）
+nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver custom --split test --scale fast
+nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver custom --split test --scale heavy
 
 # 5. 运行本地虚拟视频模型多分支推演演示
 nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/video_model_hook.py

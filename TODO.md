@@ -16,10 +16,12 @@
 - [ ] 通读 [src/baseline_naive.py](src/baseline_naive.py)（约 150 行）：
   - 看它是怎么在完全不碰 `chunk._payload` 的前提下完成所有接口的；
   - 直观感受它为什么会跑出 `120~140 MB` PCIe 流量、`70~97 ms` 模拟硬件停顿和 `6~8 MB` Host RAM 峰值。
-- [ ] 在终端跑一遍朴素基线，打开 [results/benchmark_summary.md](results/benchmark_summary.md) 和两张 PNG 图看看评测面板长什么样：
+- [ ] （可选）如果你希望用 AI Agent 辅助分析数据或检验思路，请先将 [AI_ASSISTANT_PROMPT.md](AI_ASSISTANT_PROMPT.md) 中的提示词发给 AI，确保其进入“防剧透陪跑模式”且严禁查看隐藏测试集。
+- [ ] 运行训练集数据分析工具与朴素基线评测，先摸清**训练集（`train`）**的块大小分布、操作比例与工作集倍数：
   ```bash
+  nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/inspect_train.py --scale fast
   nonlinear_wm_memory/.venv/bin/pytest -v nonlinear_wm_memory/tests/test_framework.py
-  nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver naive --scale fast
+  nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver naive --split train --scale fast
   ```
 
 ---
@@ -66,17 +68,19 @@
 
 ---
 
-## 第 4 步：跑分对比基线，多维度迭代调优
+## 第 4 步：在训练集调优，最后在隐藏测试集盲测验收
 
-单测全绿后，先跑 `fast` 规模快速看分，再跑 `heavy` 规模验收大压力表现：
+单测全绿后，先在**训练集（`--split train`）**上反复调优，切忌针对单个随机种子硬编码；等方案定型后，再用**隐藏测试集（`--split test`）**检验真实泛化能力：
 
-- [ ] 运行 `fast` 规模基准评测：
+- [ ] 在训练集上跑 `fast` 与 `heavy` 规模基准评测：
   ```bash
-  nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver custom --scale fast
+  nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver custom --split train --scale fast
+  nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver custom --split train --scale heavy
   ```
-- [ ] 运行 `heavy` 规模基准评测：
+- [ ] 方案定型后，在隐藏盲测集上运行最终验收（结果输出至 `results/benchmark_summary_test.md` 与 `results/test_comparison.png`）：
   ```bash
-  nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver custom --scale heavy
+  nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver custom --split test --scale fast
+  nonlinear_wm_memory/.venv/bin/python nonlinear_wm_memory/src/benchmark.py --solver custom --split test --scale heavy
   ```
 - [ ] 打开 [results/benchmark_summary.md](results/benchmark_summary.md)、[results/benchmark_comparison.png](results/benchmark_comparison.png) 与 [results/traffic_and_ram_curves.png](results/traffic_and_ram_curves.png)，记录每轮迭代数据：
 
