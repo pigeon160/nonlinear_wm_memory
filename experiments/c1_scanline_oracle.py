@@ -347,6 +347,7 @@ def generate_synthetic_batch(
     dist: dict[str, Any],
     regime: str,
     min_sharing_degree: int = 2,
+    warm_start: bool = False,
 ) -> tuple[int, list[int], list[tuple[int, int, int, int]]]:
     """Simulate a DAG timeline matching training-set operation patterns and emit one C1 batch."""
     W = rng.choice(dist["window_sizes"])
@@ -426,11 +427,24 @@ def generate_synthetic_batch(
         for cid in set(branches[b]):
             pos_map[cid].append(idx)
 
+    warm_cids: set[int] = set()
+    if warm_start:
+        all_cids = list(pos_map.keys())
+        rng.shuffle(all_cids)
+        target_fill = int(vram_cap * rng.uniform(0.50, 0.95))
+        used_fill = 0
+        for cid in all_cids:
+            if used_fill + csize[cid] <= target_fill:
+                warm_cids.add(cid)
+                used_fill += csize[cid]
+
     intervals: list[tuple[int, int, int, int]] = []
     for cid, ps in pos_map.items():
+        w_bytes = csize[cid]
+        if warm_start and cid in warm_cids and ps[0] >= 1:
+            intervals.append((0, ps[0] - 1, w_bytes, cid))
         if len(ps) < min_sharing_degree:
             continue
-        w_bytes = csize[cid]
         for a, b_idx in zip(ps, ps[1:]):
             if b_idx - a > 1:
                 intervals.append((a + 1, b_idx - 1, w_bytes, cid))
@@ -443,6 +457,7 @@ def main() -> None:
     parser.add_argument("--num-samples", type=int, default=500, help="Target number of solved samples")
     parser.add_argument("--max-states", type=int, default=2_000_000, help="DP state cap per sample")
     parser.add_argument("--min-sharing", type=int, default=2, help="Minimum sharing degree to include")
+    parser.add_argument("--warm-start", action="store_true", help="Simulate non-empty initial VRAM with l=0 intervals")
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
     parser.add_argument(
         "--out-csv",
@@ -484,7 +499,7 @@ def main() -> None:
             attempts += 1
             regime = "moderate" if (solved_samples % 2 == 0) else "extreme"
             m, cap, intervals = generate_synthetic_batch(
-                rng, dist, regime=regime, min_sharing_degree=args.min_sharing
+                rng, dist, regime=regime, min_sharing_degree=args.min_sharing, warm_start=args.warm_start
             )
             if not intervals:
                 skipped_empty += 1
