@@ -9,10 +9,11 @@
 - **项目路径**：`/home/pigeon/ml-week/nonlinear_wm_memory`
 - **协作约定**：防剧透陪跑模式（核心算法与数据结构设计完全由作者主导，助手负责反例检验、数据分析、契约核对与定稿后的忠实编码）。
 - **当前进度总览**：
-  - **子问题 A（逻辑时间线与引用计数回收）**：已定稿闭环（待写入 `src/solver_template.py`）；
-  - **子问题 C（批处理调度：SA 排序 + Warm-Struct C1 + BMDA Joint C2 + 倒着倍增解码）**：已定稿闭环并完成全部离线蒸馏与验证；
-  - **子问题 B（新块落地权衡）**：待设计；
-  - **子问题 D（VRAM 连续物理摆放与零 OOM 保障）**：待设计。
+  - **子问题 A（逻辑时间线与引用计数回收）**：已定稿闭环；
+  - **子问题 B（新块落地与懒备份期望权衡）**：已定稿闭环；
+  - **子问题 C（SA 排序 + Warm-Struct C1 + BMDA Joint C2 + 倒着倍增解码）**：已定稿闭环；
+  - **子问题 D（左端紧贴分配 + 局部最小代价空洞合并）**：已定稿闭环；
+  - **状态**：A/B/C/D 全套工程方案已编写定稿，待作者审阅确认后写入 `src/solver_template.py`。
 
 ---
 
@@ -189,6 +190,27 @@
 
 ---
 
+### Iteration 4：子问题 B（新块落地与两层存储权衡）
+- **作者的拆解构想**：
+  - 将子问题 B 拆为两个子决策：**B1（是否保存在 VRAM 桌面，满桌面时谁让位）** 与 **B2（何时在 Host RAM 中备份）**。
+- **B2 定稿（按需懒备份）**：
+  - 经硬件公式量化对比，桌面内移动（`vram_memmove`，1000 GB/s 无启动延迟，整桌搬移仅 ~0.7–4 us）比单次 PCIe（15 us + 32 GB/s）快 2~3 个数量级；
+  - 决定 B2 采用**按需懒备份**：先进桌面的块不提前主动 D2H，仅在被迫移出桌面且引用计数仍 $> 0$ 时才现场 `pcie_d2h`。
+- **B1 定稿（按微秒期望收益进出）**：
+  - 分别计算“已有备份”与“尚无备份”两类块的期望 PCIe 收益（单位：$\mu\text{s}$）：
+    - 已有备份：$E_{\text{backed}}(c) = p_{\text{keep}}(w_c / C_{\text{vram}}, \text{deg}_c) \cdot T_{\text{pcie}}(w_c)$；
+    - 尚无备份：$E_{\text{unbacked}}(c) = (1 + p_{\text{keep}}(w_c / C_{\text{vram}}, \text{deg}_c)) \cdot T_{\text{pcie}}(w_c)$（其中 $p_{\text{keep}}$ 由统计规律的无量纲大小与共享度轻量拟合）；
+  - 新块到达且桌面空闲不足时：按单位字节期望 $E(c)/w_c$ 从低到高选出凑够新块空间的待踢旧块集合 $S$；比较新块总期望 $E_{\text{unbacked}}(c_{\text{new}})$ 与 $\sum_{v \in S} E(v)$——新块更高则踢 $S$（无备份存活块懒备份 `pcie_d2h`）并 `ingest_to_vram`，否则新块直接 `ingest_to_ram`。
+
+### Iteration 5：子问题 D（VRAM 连续物理摆放与零 OOM 保障）
+- **初步构想与反例淘汰**：固定分档槽位（`8x/16x/32x`）因存在内部浪费，会在单分支逼近 100% VRAM 时（如 7 个 `9x` 占 `64x`、12 个 `5x` 占 `64x`）直接违背零 OOM 不变量，且不兼容未知尺寸分布，故淘汰。
+- **作者定稿（Iteration 5.1：按真实 `nbytes` 紧贴摆放 + 局部最小代价空洞合并）**：
+  1. **空闲位置选择**：按实际字节数紧贴摆放，每次从左往右找第一个长度 $\ge \text{nbytes}$ 的连续空闲区间，紧贴左边界放入（使空洞自然尽量留在右端）。
+  2. **碎片整理（零 OOM 兜底）**：当总空闲字节 $\ge \text{nbytes}$ 但无单段足够大空洞时，用滑动窗口寻找包含空闲字节 $\ge \text{nbytes}$ 且**内部已占字节数最少**的连续地址段，仅将该段内已占块向一端紧缩（`vram_memmove`），恰好拼出连续空洞（极端情况退化为全桌左紧缩，100% 保证零 OOM）。
+  3. **批处理期间未用到块的处理**：空间充足时保留在 VRAM 供后续 batch 复用；空间不足时按子问题 B 的微秒期望价值排序请出（无备份且仍存活者按 B2 懒备份 `pcie_d2h`）。
+
+---
+
 ## 4. 代码实现记录
 
 > 记录每次按定稿方案写入 `src/solver_template.py`（及新增单元测试）的变更摘要。
@@ -207,6 +229,9 @@
 | C2-BMDA Oracle v1 | 2026-12-07 | Iteration 2.10.1 | 新增 `experiments/c2_bmda_oracle.py`（Chow-Liu Tree BMDA + 无偏随机修复 + 硬门槛斜坡目标 + 全局去重精英池 Softmax 导出），通过 10/10 暴力对拍（`ratio=1.0000`），121.2s 生成 300 组联合锁定样本（`c2_bmda_nodes.csv` / `c2_bmda_pairs.csv`），平均净省 `4.34` 次 D2H（最高 `13.0` 次） |
 | C2-Joint v1 (方案2) | 2026-12-07 | Iteration 2.10.1 | 新增 `experiments/train_c2_joint.py`（四类 token + 结构偏置 + 线上兜底校验），在 300 组 BMDA 数据（240 train / 60 val）上训练 80 epochs 保存至 `experiments/c2_joint_model.pt` |
 | C2-Joint v2 (1200组 + 倒着倍增) | 2026-12-07 | Iteration 2.10.1 | 将倒着倍增解码设为默认解码器；BMDA 扩量生成 1,200 组联合样本（9,071 行节点、36,063 行配对，平均净省 4.42 次、最高 20 次），训练 80 epochs 保存至 `experiments/c2_joint_1200.pt` |
+| Solver v1 (A+B+C+D 全套首版) | 2026-12-07 | Iteration 1~5 | 完整实现 `src/solver_template.py`（子问题 A 延迟计数回收 + 子问题 B 微秒期望与懒备份 + 子问题 C SA 哈密尔顿路径/C1/C2 倒着倍增 + 子问题 D 左端紧贴与局部最小代价空洞合并） |
+| Solver v2 (向量化 + 懒堆 + 单次校验) | 2026-12-07 | Iteration 1~5 优化 | 向量化 C1/C2 建图张量构造；子问题 B 改为懒删除最小堆；子问题 C2 改为单次校验（不兜底循环，不达标即放弃锁定退回基准） |
+| Solver v2.2 (备份至 `my_solver_backup/solver_v2.py`) | 2026-12-07 | Iteration 1~5 优化 | `_ChunkMeta` 缓存 `unit_val`；批内驱逐改为读取缓存密度并按步总缺口一次性腾空；缺失块按大小降序分配 |
 
 ---
 
@@ -220,6 +245,33 @@
 | C1-Distill Exp A（80 epochs） | -（离线实验） | 70 组验证样本：`ratio(score)=99.94%`（精确最优 **`97.1%`**），`VAL-extreme=99.91%`（`95.8%`），`node_mae=0.1152`，`pair_mae=0.1777`，推理 `1.21 ms` | 延长训练轮数后欠拟合明显缓解，表现已非常接近天花板 |
 | C1-Distill Exp B（`d=96`, 调权重） | -（离线实验） | 70 组验证样本：`ratio(score)=99.73%`（精确 `90.0%`），`ratio(diag)=94.71%`，`node_mae=0.1343`，`pair_mae=0.2450` | `A` 在 `sigmoid` 饱和区梯度消失，第 5 轮起 `node/pair` 卡死不动 |
 | C1-Distill Large（1440组, 80 ep） | -（离线实验） | 288 组验证样本：`ratio(score)=99.79%`（精确 **`94.1%`**），`VAL-extreme=99.77%`（`93.6%`），`node_mae=0.0733`，`pair_mae=0.1135`，推理 `1.16 ms` | 拟合质量大幅提升（loss 降至 `0.0889`，MAE 降约 37%），且几乎无过拟合 |
+| **Solver v1 (`train/fast`)** | **9/9 PASS** | PCIe 降 **73%~81%**（`22.2~38.7 MB`）；`Sim HW` 提速 **5.3x~6.6x**（`11.1~15.2 ms`）；Peak RAM 降 **53%~71%**（`1.82~2.97 MB`）；`CPU Sched = 668~806 ms` | cProfile 定位：65% CPU 耗时在 `build_joint_tensors`(388ms) 与 `build_sample_tensors`(131ms) 的纯 Python 双重循环，PyTorch 算子仅 ~137ms |
+| **Solver v1 (`train/heavy`)** | **4/4 PASS** | PCIe 降 **71.5%~80.6%**（`212.8~542.6 MB`）；`Sim HW = 32.1~67.4 ms`；Peak RAM 降 **55%~71%**（`8.1~16.4 MB`）；Write Amp `3.7~17.9`；`CPU Sched = 1227~4089 ms` | 同上，`execute_batch` 单步均值 `28.5~143.9 ms`，主要瓶颈为纯 Python 建图循环与 C2 倒着倍增重复调 C1 |
+| **Solver v2 (`train/fast`)** | **9/9 PASS** | PCIe `23.0~38.7 MB`；`Sim HW = 11.3~14.9 ms`；**CPU `103.6~144.1 ms`（降 82%~85%）**；E2E `116.8~155.3 ms` | 向量化建图+懒堆+单次校验大幅砍掉 84% CPU 调度耗时，已逼近基线 E2E（`84~113 ms`） |
+| **Solver v2 (`train/heavy`)** | **4/4 PASS** | PCIe `216.5~546.1 MB`；`Sim HW = 32.3~67.3 ms`；**CPU `413.6~1023.4 ms`（降 66%~86%）**；E2E `445.9~1065.4 ms` | `dag_splice_chaos` CPU 1023ms 偏高，其余 3 项已压缩至 414~568ms |
+| **Solver v2 (`test/fast` 盲测)** | **4/4 PASS** | PCIe `18.9~27.8 MB`；`Sim HW = 5.6~11.5 ms`；CPU `79.7~127.1 ms`；E2E **`85.3~138.1 ms`**；PeakRAM `1.98~2.58 MB` | 盲测一次性全绿通过，泛化极稳 |
+| **Solver v2 (`test/heavy` 盲测)** | **4/4 PASS** | PCIe 降 **74.0%~81.6%**（`3.84x~5.43x`, `213.7~350.0 MB`）；RAM 压缩 **56.1%~81.6%**（`2.28x~5.45x`, `12.2~14.8 MB`）；Write Amp `5.35~8.95`；`Sim HW = 23.5~45.0 ms`；CPU `289.7~766.6 ms`；E2E **`313.2~802.2 ms`** | 全部未知盲测用例一次性全绿，泛化能力与硬件压缩比表现优异 |
+| **Solver v2.2 (`train` + `test`)** | **16/16 PASS** | `train/heavy`: CPU **`298.0~558.4 ms`**, E2E `330.4~625.0 ms`, W_Amp **`2.18~9.83`**; `test/fast`: CPU `84.4~134.8 ms`, W_Amp **`1.02~4.04`**; `test/heavy`: CPU `278.4~866.8 ms`, W_Amp **`3.40~6.11`** | 写放大全面下降 35%~50%（`dag_splice_chaos` `18.2 -> 9.83`），`train/heavy` CPU 全部压至 560ms 以内 |
+
+### 5.2 `Solver v2.2`（`my_solver_backup/solver_v2.py`）全量 16 项实测明细
+| 数据集 | 场景 | PCIe 总流量 | `Sim HW` | `CPU Sched` | E2E Total | VRAM 写放大 | Peak RAM |
+| --- | --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `train/fast` | `fanout_thrash` | `30.43 MB` | `14.85 ms` | `190.57 ms` | `205.42 ms` | `3.27` | `2.52 MB` |
+| `train/fast` | `fragmentation_torture` | `39.08 MB` | `12.73 ms` | `200.36 ms` | `213.09 ms` | `2.11` | `2.95 MB` |
+| `train/fast` | `dag_splice_chaos` | `29.68 MB` | `13.15 ms` | `107.07 ms` | `120.22 ms` | `4.38` | `2.41 MB` |
+| `train/fast` | `nightmare_combo` | `23.00 MB` | `11.27 ms` | `100.18 ms` | `111.44 ms` | `2.49` | `1.82 MB` |
+| `train/heavy` | `fanout_thrash` | `463.56 MB` | `66.62 ms` | `558.42 ms` | `625.04 ms` | `2.92` | `14.27 MB` |
+| `train/heavy` | `fragmentation_torture` | `544.14 MB` | `64.49 ms` | `547.05 ms` | `611.53 ms` | `2.35` | `17.11 MB` |
+| `train/heavy` | `dag_splice_chaos` | `302.09 MB` | `40.77 ms` | `359.95 ms` | `400.72 ms` | `9.83` | `14.30 MB` |
+| `train/heavy` | `nightmare_combo` | `216.16 MB` | `32.33 ms` | `298.03 ms` | `330.35 ms` | `2.18` | `8.12 MB` |
+| `test/fast` | `hidden_eval_01` | `27.91 MB` | `11.13 ms` | `125.59 ms` | `136.72 ms` | `3.50` | `2.60 MB` |
+| `test/fast` | `hidden_eval_02` | `26.19 MB` | `10.49 ms` | `134.81 ms` | `145.31 ms` | `4.04` | `2.31 MB` |
+| `test/fast` | `hidden_eval_03` | `19.41 MB` | `5.68 ms` | `92.31 ms` | `97.99 ms` | `1.02` | `2.00 MB` |
+| `test/fast` | `hidden_eval_04` | `26.21 MB` | `11.51 ms` | `84.39 ms` | `95.89 ms` | `2.48` | `2.27 MB` |
+| `test/heavy` | `hidden_eval_01` | `322.64 MB` | `39.71 ms` | `866.79 ms` | `906.50 ms` | `6.11` | `14.48 MB` |
+| `test/heavy` | `hidden_eval_02` | `348.64 MB` | `44.88 ms` | `496.01 ms` | `540.89 ms` | `4.84` | `13.16 MB` |
+| `test/heavy` | `hidden_eval_03` | `213.17 MB` | `23.30 ms` | `278.39 ms` | `301.69 ms` | `3.62` | `12.08 MB` |
+| `test/heavy` | `hidden_eval_04` | `272.30 MB` | `35.49 ms` | `363.54 ms` | `399.03 ms` | `3.40` | `13.58 MB` |
 
 ### 5.1 子问题 C1 蒸馏实验完整对照汇总
 
@@ -313,6 +365,29 @@
 
 ---
 
-## 6. 最终题解总结
+## 6. 全套定稿工程方案蓝图（待写入 `src/solver_template.py`）
 
-> 待项目完成后，基于上述完整迭代过程整理最终题解。
+1. **子问题 A（逻辑时间线与延迟回收）**：
+   - 每条活跃分支维护 `(seq, current_step)`；严格执行 `KeyError` / `ValueError` 前置校验；
+   - `fork` 浅拷贝块 ID 引用；`splice` 先在操作前状态原子求值支持自剪接；
+   - 全局维护 `chunk_ref_count` 桶：所有编辑操作先把窗口更新与增减计数全部完成，最后统一释放最终计数归零的块（同步清理其 VRAM 占槽与 `hw.ram_free` 句柄，保证全 `prune` 后 RAM 归零）。
+
+2. **子问题 B（平时新块落地与按需懒备份）**：
+   - 两层副本模型：每个块至多进一次 Host RAM（保留至引用归零）；
+   - 期望价值公式（微秒）：
+     - 有备份块：$E_{\text{backed}}(c) = p_{\text{keep}}(w_c / C_{\text{vram}}, \text{deg}_c) \cdot T_{\text{pcie}}(w_c)$；
+     - 无备份块：$E_{\text{unbacked}}(c) = (1 + p_{\text{keep}}(w_c / C_{\text{vram}}, \text{deg}_c)) \cdot T_{\text{pcie}}(w_c)$；
+   - 新块（`init_root` / `append` / `patch`）到来时，若桌面空闲不足，按单位字节价值 $E(c)/w_c$ 从低到高选出凑够 `nbytes` 的待踢集合 $S$：若新块总价值高于 $\sum_{v \in S} E(v)$，则踢出 $S$（其中无备份且仍存活者现场 `hw.pcie_d2h` 懒备份）并 `hw.ingest_to_vram`；否则新块直接 `hw.ingest_to_ram`。
+
+3. **子问题 C（`execute_batch` 批处理联合调度）**：
+   - **分支消费顺序重排**：以两两分支共享块数 $|S_u \cap S_v|$ 为边权、当前 VRAM 块集合 $M_0$ 为虚拟起点 $s$，用 600 步 $O(1)$ 增量 2-opt 模拟退火求最长哈密尔顿路径 $\pi$；
+   - **跨步留存与无备份块联合锁定**：
+     - 识别当前在 VRAM 中的无备份可锁定块（满足单块 $\le$ 其所有 `0` 步剩余容量），用 `JointStructTransformer`（`c2_joint_1200.pt`）打分；
+     - 按 `lock_scores` 降序装包，再通过**倒着倍增 + `StructC1Transformer`（`c1_distill_warm_struct.pt`）**验证 $H_{\text{total}} \ge H_{\text{base}}$ 确定最终锁定集合；
+     - 对剩余容量和普通候选区间，用 `StructC1Transformer` 解码出跨步保留区间集合；
+   - **单步执行**：每步确保本步所需块全在桌面（缺的从 RAM `hw.pcie_h2d` 搬回），保护集合 = 本步必选块 $\cup$ C1 选中跨跨步留存块 $\cup$ C2 锁定无备份块；空间不足时从非保护桌面块中按 B 价值从低到高驱逐（无备份存活块懒备份）；调 `consumer_fn(bid, slices)`。
+
+4. **子问题 D（VRAM 一维物理分配与零 OOM 兜底）**：
+   - 维护有序空闲区间与已占块位置映射 `[offset, offset + nbytes)`；
+   - 分配时从左往右找第一个长度 $\ge \text{nbytes}$ 的空闲区间紧贴左端放入；
+   - 若总空闲字节 $\ge \text{nbytes}$ 但无单段够大空洞，用滑动窗口找包含空闲 $\ge \text{nbytes}$ 且内部已占字节最少的连续段，调用 `hw.vram_memmove` 向一端紧缩拼出连续空洞（100% 保证零 OOM）。
