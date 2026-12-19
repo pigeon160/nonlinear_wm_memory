@@ -1,7 +1,8 @@
-"""Custom two-tier nonlinear DAG memory manager (`MyNonlinearMemoryManager`) - Solver v2 Backup.
+"""Neural-distillation two-tier nonlinear DAG memory manager (`MyNonlinearMemoryManager`) - Solver v2.2.
 
-Implements the user-designed four-part architecture with vectorized tensor construction,
-lazy-deletion min-heap eviction, and one-shot fallback-reject C2 verification:
+Preserves the main exploration solver documented in `SOLUTION_LOG.md` (loads
+`experiments/c1_distill_warm_struct.pt` and `experiments/c2_joint_1200.pt`),
+structured into four subproblems:
 - Subproblem A: Logical DAG timeline windows with deferred reference-counting reclamation.
 - Subproblem B: Two-tier lazy-backup model (at most one D2H per chunk) with microsecond
   expected PCIe value comparison and lazy-deletion min-heap maintenance.

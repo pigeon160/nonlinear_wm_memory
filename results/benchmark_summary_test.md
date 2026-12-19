@@ -1,4 +1,4 @@
-# Benchmark Summary (`solver=naive`, `split=test`, `scale=fast`)
+# Benchmark Summary (`solver=custom`, `split=test`, `scale=fast`)
 
 ## 1. Hardware Traffic, Timing & Memory Efficiency
 
@@ -6,19 +6,19 @@
 
 | Hidden Case | Status | PCIe H2D / D2H / Total (MB) | PCIe Reduction | Sim HW (ms) | CPU Sched (ms) | E2E Total (ms) | VRAM Write Amp | Peak RAM (MB) | RAM Compression |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `hidden_eval_01` | PASS | 84.69 / 31.48 / 116.18 | 1.00x (baseline) | 56.46 | 12.06 | 68.52 | 0.000 | 6.26 | 1.00x (baseline) |
-| `hidden_eval_02` | PASS | 120.93 / 29.62 / 150.55 | 1.00x (baseline) | 68.97 | 17.55 | 86.52 | 0.000 | 12.75 | 1.00x (baseline) |
-| `hidden_eval_03` | PASS | 71.08 / 20.47 / 91.55 | 1.00x (baseline) | 42.47 | 8.40 | 50.86 | 0.000 | 9.25 | 1.00x (baseline) |
-| `hidden_eval_04` | PASS | 91.55 / 36.17 / 127.72 | 1.00x (baseline) | 77.45 | 12.95 | 90.39 | 0.000 | 7.25 | 1.00x (baseline) |
+| `hidden_eval_01` | PASS | 21.80 / 6.75 / 28.54 | 4.07x (+75.4%) | 9.78 | 12.54 | 22.32 | 3.279 | 2.50 | 2.51x (+60.1%) |
+| `hidden_eval_02` | PASS | 20.65 / 6.11 / 26.76 | 5.63x (+82.2%) | 10.36 | 13.53 | 23.89 | 3.353 | 2.23 | 5.72x (+82.5%) |
+| `hidden_eval_03` | PASS | 16.38 / 3.44 / 19.82 | 4.62x (+78.4%) | 5.47 | 7.98 | 13.45 | 0.869 | 2.00 | 4.63x (+78.4%) |
+| `hidden_eval_04` | PASS | 19.04 / 7.70 / 26.74 | 4.78x (+79.1%) | 10.91 | 14.20 | 25.11 | 2.561 | 2.25 | 3.22x (+68.9%) |
 
 ## 2. Core Operation Latency — Mean / P99.9 (microseconds)
 
 | Workload | `append` | `fork` | `prune` | `rollback` | `patch` | `splice` | `execute_batch` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `hidden_eval_01` | 1.7 / 5.2 | 97.4 / 245.8 | 3.4 / 7.0 | 0.0 / 0.0 | 1.7 / 6.6 | 15.4 / 57.4 | 537.9 / 597.1 |
-| `hidden_eval_02` | 1.4 / 7.1 | 143.5 / 451.6 | 3.2 / 5.9 | 3.4 / 8.0 | 0.0 / 0.0 | 0.0 / 0.0 | 664.7 / 1060.5 |
-| `hidden_eval_03` | 1.8 / 5.2 | 89.8 / 98.8 | 0.0 / 0.0 | 3.6 / 15.0 | 2.2 / 4.0 | 16.0 / 62.9 | 512.0 / 569.6 |
-| `hidden_eval_04` | 1.6 / 15.0 | 57.9 / 108.8 | 3.7 / 8.1 | 2.8 / 4.4 | 2.6 / 5.0 | 20.4 / 37.9 | 749.7 / 899.9 |
+| `hidden_eval_01` | 13.1 / 71.9 | 1.5 / 3.7 | 4.6 / 8.1 | 0.0 / 0.0 | 13.5 / 64.9 | 2.4 / 9.4 | 819.1 / 964.0 |
+| `hidden_eval_02` | 12.9 / 78.0 | 1.6 / 5.1 | 4.0 / 6.9 | 5.1 / 9.7 | 0.0 / 0.0 | 0.0 / 0.0 | 603.4 / 932.8 |
+| `hidden_eval_03` | 11.1 / 44.9 | 1.6 / 3.0 | 0.0 / 0.0 | 3.6 / 7.7 | 21.3 / 76.3 | 1.4 / 6.4 | 613.8 / 707.6 |
+| `hidden_eval_04` | 14.6 / 90.2 | 1.6 / 4.9 | 4.4 / 12.0 | 4.2 / 6.8 | 11.6 / 23.8 | 2.6 / 6.8 | 976.0 / 1246.3 |
 
 ## 4. Generated Plots
 

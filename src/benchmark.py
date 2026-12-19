@@ -24,6 +24,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from src.baseline_naive import NaiveLinearWindowManager
+from src.baseline_strong import StrongHeuristicWindowManager
 from src.hardware import HardwareSimulator
 from src.interfaces import BaseWindowManager
 from src.solver_template import MyNonlinearMemoryManager
@@ -32,12 +33,14 @@ from src.workloads import Scale, Split, WorkloadSpec, get_all_workloads
 
 
 def _create_manager(
-    solver: Literal["naive", "custom"],
+    solver: Literal["naive", "strong", "custom"],
     hw: HardwareSimulator,
     window_size: int,
 ) -> BaseWindowManager:
     if solver == "naive":
         return NaiveLinearWindowManager(hw=hw, window_size=window_size)
+    if solver == "strong":
+        return StrongHeuristicWindowManager(hw=hw, window_size=window_size)
     if solver == "custom":
         return MyNonlinearMemoryManager(hw=hw, window_size=window_size)
     raise ValueError(f"Unknown solver: {solver!r}")
@@ -291,7 +294,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--solver",
-        choices=["naive", "custom"],
+        choices=["naive", "strong", "custom"],
         default="naive",
         help="Which memory manager implementation to evaluate.",
     )

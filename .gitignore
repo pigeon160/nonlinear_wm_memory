@@ -1,5 +1,27 @@
+# Virtual environments
 .venv/
+venv/
+env/
+
+# Python caches & test artifacts
 __pycache__/
 *.py[cod]
+*$py.class
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Large intermediate datasets & compiled binaries in experiments/
+experiments/*.csv
+experiments/*.so
+experiments/*.dylib
+experiments/*.dll
+experiments/*.o
+
+# IDE / OS files
+.vscode/
+.idea/
+*.swp
+*.swo
 .DS_Store
+Thumbs.db

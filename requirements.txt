@@ -1,0 +1,9 @@
+# Core runtime & visualization
+matplotlib>=3.8
+numpy>=1.24
+
+# Neural distillation solver (my_solver_backup/solver_v2.py) & experiments/
+torch>=2.1
+
+# Unit & contract tests
+pytest>=8.0

@@ -1,22 +1,22 @@
-# Benchmark Summary (`solver=naive`, `split=train`, `scale=fast`)
+# Benchmark Summary (`solver=custom`, `split=train`, `scale=fast`)
 
 ## 1. Hardware Traffic, Timing & Memory Efficiency
 
 | Workload | Status | VRAM Cap / Unique WS (MB) | PCIe H2D / D2H / Total (MB) | PCIe Reduction | Sim HW (ms) | CPU Sched (ms) | E2E Total (ms) | VRAM Write Amp | Peak RAM (MB) | RAM Compression |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `fanout_thrash` | PASS (628/628) | 0.70 / 2.78 | 93.65 / 38.58 / 132.23 | 1.00x (baseline) | 97.32 | 17.24 | 114.55 | 0.000 | 6.79 | 1.00x (baseline) |
-| `fragmentation_torture` | PASS (676/676) | 0.92 / 3.27 | 94.22 / 47.50 / 141.72 | 1.00x (baseline) | 72.11 | 13.57 | 85.68 | 0.000 | 6.32 | 1.00x (baseline) |
-| `dag_splice_chaos` | PASS (438/438) | 0.77 / 2.94 | 102.14 / 28.55 / 130.69 | 1.00x (baseline) | 70.28 | 12.83 | 83.11 | 0.000 | 8.06 | 1.00x (baseline) |
-| `nightmare_combo` | PASS (608/608) | 0.61 / 2.02 | 87.34 / 31.86 / 119.20 | 1.00x (baseline) | 72.74 | 11.05 | 83.79 | 0.000 | 6.03 | 1.00x (baseline) |
+| `fanout_thrash` | PASS (628/628) | 0.70 / 2.78 | 21.70 / 8.77 / 30.47 | 4.34x (+77.0%) | 14.78 | 22.34 | 37.12 | 2.701 | 2.50 | 2.72x (+63.2%) |
+| `fragmentation_torture` | PASS (676/676) | 0.92 / 3.27 | 25.88 / 13.45 / 39.32 | 3.60x (+72.3%) | 12.21 | 18.14 | 30.35 | 1.700 | 3.00 | 2.11x (+52.5%) |
+| `dag_splice_chaos` | PASS (438/438) | 0.77 / 2.94 | 24.88 / 5.21 / 30.08 | 4.34x (+77.0%) | 12.48 | 13.89 | 26.37 | 4.505 | 2.35 | 3.43x (+70.9%) |
+| `nightmare_combo` | PASS (608/608) | 0.61 / 2.02 | 16.15 / 7.11 / 23.26 | 5.13x (+80.5%) | 10.66 | 16.85 | 27.51 | 2.499 | 1.82 | 3.32x (+69.9%) |
 
 ## 2. Core Operation Latency — Mean / P99.9 (microseconds)
 
 | Workload | `append` | `fork` | `prune` | `rollback` | `patch` | `splice` | `execute_batch` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `fanout_thrash` | 1.7 / 30.8 | 83.7 / 283.8 | 6.1 / 55.7 | 0.0 / 0.0 | 0.0 / 0.0 | 0.0 / 0.0 | 659.6 / 812.7 |
-| `fragmentation_torture` | 1.8 / 18.5 | 79.0 / 314.5 | 5.9 / 12.3 | 0.0 / 0.0 | 2.3 / 16.7 | 0.0 / 0.0 | 554.7 / 697.4 |
-| `dag_splice_chaos` | 1.5 / 9.1 | 67.1 / 121.9 | 4.6 / 7.1 | 2.4 / 3.9 | 1.8 / 13.2 | 14.9 / 48.4 | 698.2 / 885.7 |
-| `nightmare_combo` | 1.8 / 52.2 | 43.5 / 70.6 | 2.3 / 4.8 | 2.6 / 7.7 | 1.7 / 3.0 | 13.4 / 32.6 | 342.8 / 671.7 |
+| `fanout_thrash` | 13.8 / 113.3 | 1.7 / 5.0 | 5.3 / 12.4 | 0.0 / 0.0 | 0.0 / 0.0 | 0.0 / 0.0 | 1287.2 / 1578.5 |
+| `fragmentation_torture` | 13.0 / 90.0 | 1.7 / 4.1 | 6.3 / 12.3 | 0.0 / 0.0 | 15.3 / 93.5 | 0.0 / 0.0 | 873.3 / 946.6 |
+| `dag_splice_chaos` | 12.0 / 68.8 | 1.7 / 3.8 | 4.9 / 9.4 | 3.5 / 6.5 | 15.4 / 48.3 | 1.6 / 10.3 | 912.1 / 1062.7 |
+| `nightmare_combo` | 13.7 / 97.2 | 1.8 / 7.2 | 4.5 / 9.8 | 4.8 / 9.7 | 17.9 / 66.1 | 2.3 / 8.0 | 621.9 / 1125.6 |
 
 ## 4. Generated Plots
 
