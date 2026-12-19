@@ -2,7 +2,7 @@
 
 ## 1. 项目说明
 
-这是一个在学习交互式视频世界模型（如 Self-Forcing 的 Rolling KV Cache）时，顺手搭建并折腾的**个人仿真练手项目**。项目在纯 Python 仿真环境里模拟了一个简化但受限的存储与调度场景：**双层异构存储**（容量受限的一维连续字节池 VRAM + 大容量句柄式 Host RAM，二者经由带固定 15 us 启动延迟与 32 GB/s 带宽的 PCIe 通道换页）、**1x~16x 变长 `KVChunk`**，以及多分支**非线性 DAG 时间线操作**（`fork`、`rollback`、`patch_chunk`、`splice`、`execute_batch`），要求在单条分支放得下 VRAM 时保证零 OOM、写隔离与精确字节一致。它**不是**生产级推理引擎，也不是论文原型，主要用来练习内存管理、批处理调度与离线算法蒸馏的思路验证；完整的探索与踩坑过程记录在 [SOLUTION_LOG.md](SOLUTION_LOG.md)。
+这是一个在学习交互式视频世界模型（如 Self-Forcing 的 Rolling KV Cache）时，顺手搭建并折腾的**个人仿真练手项目**。项目在纯 Python 仿真环境里模拟了一个简化但受限的存储与调度场景：**双层异构存储**（容量受限的一维连续字节池 VRAM + 大容量句柄式 Host RAM，二者经由带固定 15 us 启动延迟与 32 GB/s 带宽的 PCIe 通道换页）、**1x-16x 变长 `KVChunk`**，以及多分支**非线性 DAG 时间线操作**（`fork`、`rollback`、`patch_chunk`、`splice`、`execute_batch`），要求在单条分支放得下 VRAM 时保证零 OOM、写隔离与精确字节一致。它**不是**生产级推理引擎，也不是论文原型，主要用来练习内存管理、批处理调度与离线算法蒸馏的思路验证；完整的探索与踩坑过程记录在 [SOLUTION_LOG.md](SOLUTION_LOG.md)。
 
 ---
 
@@ -80,7 +80,7 @@
 ## 4. 不足与复盘
 
 1. **CPU 关键路径开销反噬端到端耗时（Amdahl 定律教训）**：
-   `solver_v2` 在硬件侧确实抓住了 15 us PCIe 固定启动延迟，并用滑窗局部紧缩把 `VRAM Write Amp` 从 `Strong` 的 `8.5~20.4` 压到 `1.0~4.4`，`Sim HW` 也比 `Strong` 稳定少 25%~40%。但每次 `execute_batch` 在 CPU 侧跑两段 PyTorch Transformer 前向与张量构造累计花费 `55~231 ms`，远远盖过省下的 `3~8 ms` 模拟 PCIe 时间，导致端到端 `E2E Total` 反而比 `Strong` 和 `custom` 慢了 3~8 倍（甚至比不做复用的 `Naive` 还慢）。调度器本身如果落在同步关键路径上，算得再准也无法回本。
+   `solver_v2` 在硬件侧确实抓住了 15 us PCIe 固定启动延迟，并用滑窗局部紧缩把 `VRAM Write Amp` 从 `Strong` 的 `8.5~20.4` 压到 `1.0~4.4`，`Sim HW` 也比 `Strong` 稳定少 25%-40%。但每次 `execute_batch` 在 CPU 侧跑两段 PyTorch Transformer 前向与张量构造累计花费 `55~231 ms`，远远盖过省下的 `3~8 ms` 模拟 PCIe 时间，导致端到端 `E2E Total` 反而比 `Strong` 和 `custom` 慢了 3-8 倍（甚至比不做复用的 `Naive` 还慢）。调度器本身如果落在同步关键路径上，算得再准也无法回本。
 2. **学习型调度 vs 解析启发式的奥卡姆剃刀反思**：
    前期投入大量精力写了 C++17 扫描线 DP 与 BMDA 离线搜索器，并蒸馏出两个约 23 万参数的 Transformer；结果在同一套仿真尺度下，纯 Python 的 `src/solver_template.py` 仅靠“精确 PCIe 耗时重叠矩阵 + 确定性 2-opt + 前瞻时空密度公式 + Best-Fit Decreasing”，就在 `Sim HW` 上追平甚至小幅反超 `solver_v2`，同时把 `CPU Sched` 压到 `8~22 ms`。这说明在当前 KB 级小块仿真尺度下，解析启发式就已经很接近收益上限；只有在单块达到真实视频几十 MB 量级、或者能把重型调度器异步放到后台线程/GPU 计算流后面隐藏延迟时，学习型调度才可能体现出净收益。
 3. **离线蒸馏中的分布偏移（OOD）踩坑**：
