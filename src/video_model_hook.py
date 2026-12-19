@@ -1,9 +1,4 @@
-"""Lightweight adapter skeleton for integrating real causal video world models (e.g., CausVid / Self-Forcing).
-
-Demonstrates how variable-length per-chunk KV cache tensors are serialized into `KVChunk`
-payloads, managed through `HardwareSimulator` + `BaseWindowManager`, and materialized
-inside `execute_batch` via `VRAMSlice` descriptors.
-"""
+"""Dummy demo showing how random PyTorch tensors can be packed into `KVChunk` and read back."""
 
 from __future__ import annotations
 
@@ -22,7 +17,7 @@ from src.interfaces import BaseWindowManager, KVChunk, VRAMSlice
 
 
 class VideoWorldModelHook:
-    """Adapter skeleton bridging a causal video DiT KV cache with `HardwareSimulator` & `BaseWindowManager`."""
+    """Dummy helper that packs/unpacks fake 4D KV tensors for testing the simulator interface."""
 
     def __init__(
         self,

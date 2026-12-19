@@ -1,1 +1,1 @@
-"""Nonlinear World Model Window Memory Management Benchmark & Research Framework."""
+"""Toy simulator for two-tier VRAM/RAM window memory management."""

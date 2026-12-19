@@ -1,11 +1,4 @@
-"""Unit tests for the upgraded two-tier variable-size nonlinear DAG memory management framework.
-
-Run against the naive baseline (default):
-    pytest -v nonlinear_wm_memory/tests/test_framework.py
-
-Run against your custom solver (`MyNonlinearMemoryManager`):
-    pytest -v --solver custom nonlinear_wm_memory/tests/test_framework.py
-"""
+"""Basic tests for the memory simulator and window managers."""
 
 from __future__ import annotations
 

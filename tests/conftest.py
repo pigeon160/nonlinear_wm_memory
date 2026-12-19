@@ -1,4 +1,4 @@
-"""Pytest configuration allowing contract tests to run against either 'naive' or 'custom' solver."""
+"""Pytest fixture wiring for `--solver naive` or `--solver custom`."""
 
 from __future__ import annotations
 

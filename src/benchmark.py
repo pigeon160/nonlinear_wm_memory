@@ -1,9 +1,4 @@
-"""Benchmark runner and visualizer for two-tier variable-size nonlinear DAG memory managers.
-
-Supports both:
-    - `--split train` (default): transparent training set with full diagnostics and curves.
-    - `--split test`: blind evaluation against opaque `data/hidden_test_{scale}.bin` bundles.
-"""
+"""Script to run the synthetic workloads, print metrics, and save plots to `results/`."""
 
 from __future__ import annotations
 

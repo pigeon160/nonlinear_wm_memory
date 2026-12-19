@@ -1,4 +1,4 @@
-"""Independent Ground-Truth Oracle and VRAM byte-level verifier for two-tier DAG memory managers."""
+"""Reference checker that verifies VRAM bytes match the expected logical windows."""
 
 from __future__ import annotations
 

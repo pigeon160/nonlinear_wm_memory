@@ -1,9 +1,4 @@
-"""Naive Host-RAM baseline for two-tier nonlinear DAG window memory management.
-
-Every branch maintains an independent copy of its active window in Host RAM.
-`fork` and `splice` duplicate blocks into fresh RAM handles; `execute_batch`
-streams each branch into VRAM from offset 0 in order without cross-branch reuse.
-"""
+"""Naive baseline: independent Host RAM copies per branch, full H2D on each batch."""
 
 from __future__ import annotations
 

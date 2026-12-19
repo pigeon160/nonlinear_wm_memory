@@ -1,4 +1,4 @@
-"""Core data structures, exceptions, and abstract interfaces for two-tier nonlinear DAG memory management."""
+"""Data structures, exceptions, and base class for the memory simulator."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Deterministic two-tier (VRAM + Host RAM) hardware simulator with traffic & timing accounting."""
+"""Simple single-threaded VRAM (bytearray) + Host RAM (dict) simulator with linear timing estimates."""
 
 from __future__ import annotations
 

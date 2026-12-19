@@ -1,12 +1,4 @@
-"""Classic industry-style strong heuristic baseline for two-tier nonlinear DAG memory management.
-
-Combines standard systems techniques:
-- Reference-counted DAG chunk sharing with deferred reclamation (RadixAttention-style).
-- Greedy Nearest-Neighbor batch ordering maximizing inter-branch byte overlap.
-- Belady-style farthest-next-use lookahead eviction inside `execute_batch` + LRU outside batch.
-- Lazy single D2H backup (`ram_handle` created only on eviction) + First-Fit VRAM allocation
-  with left compaction fallback.
-"""
+"""Heuristic baseline: ref-counted sharing, greedy batch ordering, Belady eviction, First-Fit + left compaction."""
 
 from __future__ import annotations
 
@@ -34,7 +26,7 @@ class _StrongBranchState:
 
 
 class StrongHeuristicWindowManager(BaseWindowManager):
-    """Industry strong baseline: RefCount DAG + Greedy Batch Order + Belady Eviction + First-Fit."""
+    """Ref-counted DAG + greedy ordering + Belady eviction + First-Fit baseline."""
 
     def __init__(self, hw: HardwareSimulator, window_size: int) -> None:
         super().__init__(hw=hw, window_size=window_size)

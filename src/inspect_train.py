@@ -1,9 +1,4 @@
-"""Read-only data analysis tool for inspecting the transparent TRAINING split.
-
-Helps you explore operation frequencies, chunk size distributions, batch sizes,
-and VRAM oversubscription ratios on the training workloads before designing your
-memory manager. Strictly operates on `split='train'` only.
-"""
+"""Simple script to print summary stats for the `train` synthetic workloads."""
 
 from __future__ import annotations
 

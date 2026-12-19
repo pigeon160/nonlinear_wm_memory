@@ -1,38 +1,8 @@
-"""Deterministic pure-Python heuristic solver (`MyNonlinearMemoryManager`).
+"""Pure-Python heuristic memory manager (`MyNonlinearMemoryManager`).
 
-This module serves as the deterministic heuristic reference implementation imported
-by `src/benchmark.py` (`--solver custom`) and `tests/conftest.py`. The neural
-distillation exploration solver is preserved separately in
-`my_solver_backup/solver_v2.py`.
-
-Core components:
-1. Deferred Reference-Counted DAG Windows with Pre-Release:
-   - Exact logical timeline tracking (`init_root`, `append_chunk`, `fork`, `prune`,
-     `rollback`, variable-size `patch_chunk`, cross/self `splice`).
-   - Pre-releases dying chunks before ingesting replacements in `append_chunk` and
-     `patch_chunk`, reclaiming VRAM holes immediately without unnecessary D2H.
-
-2. Latency-Aware Online Ingestion (Lazy Single-D2H Backup):
-   - Precomputes exact hardware PCIe time `pcie_latency_us + nbytes / (bw * 1e3)`
-     per chunk.
-   - Admits new chunks to VRAM directly when free space exists, or when the expected
-     eviction cost of resident victims is strictly lower than direct `ingest_to_ram`.
-
-3. Deterministic Batch Scheduler (`execute_batch`):
-   - Inverted-index construction of the exact PCIe-time overlap matrix (skipping
-     universal root chunks shared by all branches).
-   - Greedy Nearest-Neighbor seeded deterministic 2-opt Longest Hamiltonian Path
-     starting from the current VRAM resident set.
-   - Unified Lookahead Space-Time Cost-Density Eviction: combines Belady next-use
-     distance, chunk byte size, and unbacked D2H protection into a single per-step
-     batch eviction pass.
-
-4. Best-Fit Decreasing (BFD) VRAM Allocator with Min-Copy Local Compaction:
-   - Allocates missing chunks in descending size order using Exact-Fit / Best-Fit
-     to preserve large contiguous holes and avoid fragmentation.
-   - Falls back to sliding-window minimum-copy local compaction only when external
-     fragmentation prevents placement, keeping VRAM Write Amplification low
-     while guaranteeing Zero-OOM.
+Imported by `src/benchmark.py` (`--solver custom`) and `tests/conftest.py`.
+Uses ref-counted windows, lazy D2H backup, 2-opt batch ordering, lookahead
+eviction, and Best-Fit Decreasing with local compaction.
 """
 
 from __future__ import annotations
@@ -74,7 +44,7 @@ class _BranchState:
 
 
 class MyNonlinearMemoryManager(BaseWindowManager):
-    """Deterministic pure-Python heuristic two-tier nonlinear DAG window memory manager."""
+    """Pure-Python heuristic window memory manager."""
 
     def __init__(self, hw: HardwareSimulator, window_size: int) -> None:
         super().__init__(hw=hw, window_size=window_size)

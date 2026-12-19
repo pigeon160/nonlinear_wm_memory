@@ -1,4 +1,4 @@
-"""Deterministic adversarial workload generators for two-tier variable-size DAG memory benchmarks."""
+"""Synthetic workload traces for testing the memory simulator."""
 
 from __future__ import annotations
 
