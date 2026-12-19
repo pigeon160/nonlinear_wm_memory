@@ -54,3 +54,7 @@
 
 - 此前尝试通过 C++ DP 和 BMDA 离线生成样本，蒸馏出小模型用于 `my_solver_backup/solver_v2.py`。从上表可以看到，它在模拟硬件耗时和写放大上确实压过了 `Strong`，但 CPU 上运行模型前向花了 90-161 ms，远超省下的几毫秒模拟传输时间，总耗时反而不如 `Naive`，也被纯 Python 规则版 `src/solver_template.py` 甩开。
 - `src/hardware.py` 只是单线程同步的 Python 字节数组模拟，没有建模真实 GPU 的异步拷贝、Pinned Memory 或分页访存；`src/video_model_hook.py` 也只是接口演示，尚未处理真实模型在回档或剪接时的位置编码问题。
+
+## 致谢
+
+感谢 Antigravity 在本项目的思路讨论、模拟环境搭建、实验验证与仓库整理过程中提供的协作帮助。
